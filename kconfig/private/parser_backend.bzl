@@ -16,16 +16,14 @@ except by `bazel fetch --all` or `bazel vendor --all`, which take them all,
 so that an output base or vendor directory can serve another host offline.
 
 The parser cannot read files, list directories, read the environment or run
-commands, so a repository is generated in rounds: this code reads the source
-tree ahead (every directory's listing and every `Kconfig*` file) and the
+commands, so a repository is generated in rounds: this code reads the
 variables the parser reads of its own accord, the parser answers with
 whatever else it is missing, this code reads or runs it, and calls again.
-Each round reruns the whole generation, so the first request carries as much
-as can be known. Everything read is recorded as an input of the repository:
-a source tree Bazel fetched whole, with one `watch_tree`, any other file by
-file and directory by directory (see `_seed_tree`), environment variables
-through `getenv`. See
-`kconfig/private/parser/src/lib.rs` for the protocol.
+Each round reruns the whole generation and asks for everything it can, so
+the rounds are about one per level of `source` nesting (four for U-Boot).
+Only what the parser asked for is read, and everything read is recorded as
+an input of the repository: files through `watch`, environment variables
+through `getenv`. See `kconfig/private/parser/src/lib.rs` for the protocol.
 """
 
 load(
@@ -70,9 +68,6 @@ _EXPORT = "run"
 _MEMORY_LIMIT = 512 * 1024 * 1024
 _TIMEOUT = 600
 _MAX_ROUNDS = 256
-
-# Starlark has no `while`; a tree with more directories than this is an error.
-_MAX_TREE_DIRS = 1000000
 
 # The environment variables the parser reads of its own accord: the prefix
 # of the symbols and the header of the `.config`. A Kconfig file may name any other, through `$(NAME)` or
@@ -334,11 +329,9 @@ def select_backend(repository_ctx):
 def new_request(repository_ctx, command, kconfig, srctree, env = {}):
     """The request of a first round.
 
-    The source tree is read ahead, every directory's listing and every
-    `Kconfig*` file, and so are the environment variables the parser reads on
-    its own, so that the first round sees the whole tree and only what cannot
-    be known ahead takes another: `$(shell,...)` commands, files with other
-    names, and variables a Kconfig names.
+    The environment variables the parser reads on its own are read ahead.
+    The files are not: the parser asks for them, a level of `source` nesting
+    a round, and each is recorded as an input as it is read.
 
     Args:
         repository_ctx: The repository rule's context.
@@ -349,10 +342,7 @@ def new_request(repository_ctx, command, kconfig, srctree, env = {}):
             rule's environment (`repository_ctx.getenv`).
 
     Returns:
-        struct: `request`, the dict of the request, to be completed with the
-            command's fields; `tree_watched`, whether the source tree is
-            recorded as one input, in which case nothing under it is
-            recorded by itself.
+        dict: The request, to be completed with the command's fields.
     """
     variables = dict(env)
     for name in _PARSER_ENV:
@@ -367,124 +357,17 @@ def new_request(repository_ctx, command, kconfig, srctree, env = {}):
         "shell": {},
         "srctree": str(srctree),
     }
-    tree_watched = _seed_tree(repository_ctx, request, srctree)
-    return struct(request = request, tree_watched = tree_watched)
+    return request
 
-def seed_file(repository_ctx, seeded, path):
+def seed_file(repository_ctx, request, path):
     """Read a file into the request ahead of the first round.
 
     Args:
         repository_ctx: The repository rule's context.
-        seeded: From `new_request`.
+        request: From `new_request`.
         path: The path of the file, which is recorded as an input.
     """
-    seeded.request["files"][str(path)] = _stat(repository_ctx, str(path), seeded)
-
-def _seed_tree(repository_ctx, request, srctree):
-    """Read the source tree into the request ahead of the first round, and record it as an input.
-
-    Every directory's listing and every `Kconfig*` file. A tree Bazel fetched
-    (`_fetched`) is recorded whole, with one `watch_tree`: its files are what
-    the fetch put there, and Bazel's digest of it follows a symlink into any
-    directory, which the walk here first rules out leading out of the tree
-    or back up it (a workspace's `bazel-out` leads into the output base, and
-    into the repository being generated). Any other tree, the workspace's
-    own or one a `local_repository` or `local_path_override` links, where
-    such a symlink can appear after the fetch, is recorded as it is read:
-    each directory's listing and each file, here and in `_stat`. A recorded
-    input is a Skyframe dependency of its own, and on a large tree the
-    thousands of them take longer than the parser.
-
-    Args:
-        repository_ctx: The repository rule's context.
-        request: A request from `new_request`.
-        srctree: The path of the source tree.
-
-    Returns:
-        bool: Whether the tree is recorded whole.
-    """
-    if _fetched(repository_ctx, srctree) and _walk(repository_ctx, request, srctree, "no"):
-        repository_ctx.watch_tree(srctree)
-        return True
-    _walk(repository_ctx, request, srctree, "auto")
-    return False
-
-def _fetched(repository_ctx, srctree):
-    """Whether the tree is in a repository Bazel fetched, holding what the fetch put there.
-
-    Such a repository is a directory of the output base's `external/`, or an
-    entry of the repo contents cache that its `external/<repo>` links to,
-    an `<id>` directory beside its `<id>.recorded_inputs`. The symlink of a
-    `local_repository` or a `local_path_override` leads to a directory of
-    the user's, where a workspace's convenience symlinks can appear after
-    the fetch; a vendored repository is not told apart from one.
-    """
-    external = repository_ctx.path("").dirname
-    prefix = str(external) + "/"
-    tree = str(srctree)
-    if not tree.startswith(prefix):
-        return False
-    parts = tree[len(prefix):].split("/", 1)
-    repo = external.get_child(parts[0]).realpath
-    if str(repo) != str(external.realpath) + "/" + parts[0]:
-        if not repo.dirname.get_child(repo.basename + ".recorded_inputs").exists:
-            return False
-
-    # Below the repository, the tree's own directories, not a symlink's.
-    return str(srctree.realpath) == str(repo) + ("/" + parts[1] if len(parts) > 1 else "")
-
-def _walk(repository_ctx, request, srctree, watch):
-    """Read every directory's listing and every `Kconfig*` file into the request.
-
-    A directory a symlink leads to outside the tree is not read (the parser
-    asks for what it needs there), nor one read already; `.git` is not a
-    source.
-
-    Args:
-        repository_ctx: The repository rule's context.
-        request: A request from `new_request`.
-        srctree: The path of the source tree.
-        watch: That of `readdir` and `read`: `"no"` where the tree is
-            recorded whole.
-
-    Returns:
-        bool: Whether every symlink to a directory stays in the tree and
-            leads down it, which recording the tree whole needs.
-    """
-
-    # The parser asks for files under `srctree` as the request names it.
-    def record(kind, path, value):
-        request[kind][str(path)] = value
-
-    tree_real = str(srctree.realpath)
-    plain = True
-
-    # Each directory with the real path of the one it was listed in.
-    stack = [(srctree, None)]
-    seen = {}
-    for _ in range(_MAX_TREE_DIRS):
-        if not stack:
-            return plain
-        directory, parent_real = stack.pop()
-        real = str(directory.realpath)
-        if real != tree_real and not real.startswith(tree_real + "/"):
-            plain = False
-            continue
-        if parent_real != None and (real == parent_real or parent_real.startswith(real + "/")):
-            plain = False
-            continue
-        if real in seen:
-            continue
-        seen[real] = True
-        entries = directory.readdir(watch = watch)
-        record("dirs", directory, [[entry.basename, entry.is_dir] for entry in entries])
-        for entry in entries:
-            if entry.is_dir:
-                if entry.basename != ".git":
-                    stack.append((entry, real))
-            elif entry.basename.startswith("Kconfig"):
-                record("files", entry, _file_info(repository_ctx, entry, watch))
-    fail("{} has more than {} directories".format(srctree, _MAX_TREE_DIRS))
+    request["files"][str(path)] = _stat(repository_ctx, str(path))
 
 def host_independent(request, replayed = {}):
     """Whether a finished request took nothing from the host but its files.
@@ -504,31 +387,16 @@ def host_independent(request, replayed = {}):
     """
     return not [command for command in request["shell"] if command not in replayed]
 
-def _watch(seeded, path):
-    """The `watch` of a read of `path`: none under a tree recorded whole."""
-    tree = seeded.request["srctree"]
-    if seeded.tree_watched and (path == tree or path.startswith(tree + "/")):
-        return "no"
-    return "auto"
-
-def _file_info(repository_ctx, target, watch):
-    """What the parser asks of a file: whether it exists, and its content.
-
-    Recorded as an input unless `watch` is `"no"`.
-    """
+def _stat(repository_ctx, path):
+    """What the parser asks of a file: whether it exists, and its content, recorded as an input."""
+    target = repository_ctx.path(path)
     if not target.exists:
-        if watch != "no":
-            repository_ctx.watch(target)
+        repository_ctx.watch(target)
         return {"content": None, "exists": False, "is_dir": False}
     if target.is_dir:
-        if watch != "no":
-            repository_ctx.watch(target)
+        repository_ctx.watch(target)
         return {"content": None, "exists": True, "is_dir": True}
-    return {"content": repository_ctx.read(target, watch = watch), "exists": True, "is_dir": False}
-
-def _stat(repository_ctx, path, seeded):
-    """`_file_info` of a path the parser asked for, or of a file seeded ahead."""
-    return _file_info(repository_ctx, repository_ctx.path(path), _watch(seeded, path))
+    return {"content": repository_ctx.read(target), "exists": True, "is_dir": False}
 
 def _shell(repository_ctx, command, srctree, env):
     """Run a `$(shell,...)` command as `conf` would, in the tree's variables."""
@@ -584,13 +452,13 @@ def _call_tool(repository_ctx, tool, scratch, payload):
         fail("The kconfig parser failed (code {}):\n{}".format(result.return_code, result.stderr))
     return repository_ctx.read(response_path, watch = "no")
 
-def run_parser(repository_ctx, backend, seeded, env = {}):
+def run_parser(repository_ctx, backend, request, env = {}):
     """Run the parser until it produces the repository's files.
 
     Args:
         repository_ctx: The repository rule's context.
         backend: From `select_backend`, `"wasm"` or `"native"`.
-        seeded: From `new_request`, its request completed for its command.
+        request: From `new_request`, completed for its command.
         env: The variables the Kconfig tree is given, as `new_request` had
             them: a variable the parser asks for is answered from these before
             the repository rule's environment, and `$(shell,...)` commands run
@@ -604,7 +472,6 @@ def run_parser(repository_ctx, backend, seeded, env = {}):
     # What may wait on Bazel (a path into another repository) comes before
     # the parser is loaded, so the rounds, which are the expensive part, run
     # uninterrupted.
-    request = seeded.request
     srctree = repository_ctx.path(request["srctree"])
     module = None
     scratch = None
@@ -631,7 +498,7 @@ def run_parser(repository_ctx, backend, seeded, env = {}):
             fail("The kconfig parser answered with an unknown status: {}".format(status))
 
         for path in response.get("files", []):
-            request["files"][path] = _stat(repository_ctx, path, seeded)
+            request["files"][path] = _stat(repository_ctx, path)
         for command in response.get("shell", []):
             request["shell"][command] = _shell(repository_ctx, command, srctree, env)
         for name in response.get("env", []):

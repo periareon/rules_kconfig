@@ -11,7 +11,6 @@
 # You can also invoke the generated macro locally to create config_settings
 # for custom values (see the kconfig_config_settings call below).
 
-load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_kconfig//kconfig:menuconfig.bzl", "menuconfig")
 load("@simple_kconfig//:settings.bzl", "kconfig_config_settings")
@@ -60,11 +59,23 @@ cc_test(
     deps = ["@simple_kconfig//:config"],
 )
 
-# The `.config` of the build, written from the flags: CONFIG_FOO=y as
-# .bazelrc sets it, the rest at their defaults, and CONFIG_DEPENDENT_COUNT
-# left out, as config.h leaves it undefined.
-diff_test(
+# The `.config` of the build, written from the flags, read at run time by
+# a program that carries its configuration: CONFIG_FOO=y as .bazelrc sets
+# it, the rest at their defaults, and CONFIG_DEPENDENT_COUNT left out, as
+# config.h leaves it undefined.
+cc_test(
     name = "test_dot_config",
-    file1 = "dot_config.golden",
-    file2 = "@simple_kconfig//:dot_config",
+    srcs = ["test_dot_config.cc"],
+    args = [
+        "$(rlocationpath @simple_kconfig//:dot_config)",
+        "CONFIG_FOO=y",
+        "CONFIG_COUNT=3",
+        # The arguments are tokenized as a shell would.
+        "'CONFIG_LABEL=\"hello\"'",
+        "CONFIG_BASE_ADDR=0x1000",
+        "'# CONFIG_TRISTATE is not set'",
+        "!CONFIG_DEPENDENT_COUNT",
+    ],
+    data = ["@simple_kconfig//:dot_config"],
+    deps = ["@rules_cc//cc/runfiles"],
 )

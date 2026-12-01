@@ -58,8 +58,7 @@ def _inputs(repository_ctx):
 
 def _generate_with_parser(repository_ctx, backend, inputs):
     """Run the parser, which reads the Kconfig tree through this rule."""
-    seeded = new_request(repository_ctx, "overrides", inputs.kconfig_root, inputs.srctree, env = inputs.env)
-    request = seeded.request
+    request = new_request(repository_ctx, "overrides", inputs.kconfig_root, inputs.srctree, env = inputs.env)
     request["config"] = str(inputs.config)
     request["base_config"] = str(inputs.base_config) if inputs.base_config else None
     request["kconfig_repo"] = inputs.kconfig_repo
@@ -68,9 +67,9 @@ def _generate_with_parser(repository_ctx, backend, inputs):
     request["kconfig_version"] = inputs.kconfig_version
     request["parser_version"] = inputs.parser_version
     request["write_invisible"] = inputs.write_invisible
-    seed_file(repository_ctx, seeded, inputs.config)
+    seed_file(repository_ctx, request, inputs.config)
     if inputs.base_config:
-        seed_file(repository_ctx, seeded, inputs.base_config)
+        seed_file(repository_ctx, request, inputs.base_config)
 
     # The probes answer as they did for the source repository: the
     # configuration is the source's with other values, not another host's
@@ -78,7 +77,7 @@ def _generate_with_parser(repository_ctx, backend, inputs):
     for command, stdout in inputs.shell.items():
         request["shell"][command] = {"stdout": stdout}
 
-    response = run_parser(repository_ctx, backend, seeded, env = inputs.env)
+    response = run_parser(repository_ctx, backend, request, env = inputs.env)
     write_files(repository_ctx, response["files"])
     return host_independent(request, replayed = inputs.shell)
 
