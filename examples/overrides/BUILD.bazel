@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@overrides_kconfig//:defs.bzl", "with_kconfig_overrides")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
@@ -21,4 +22,14 @@ with_kconfig_overrides(
     name = "test_overrides_transitioned",
     actual = ":test_overrides_bin",
     test = True,
+)
+
+# The `.config` of the build under the overrides: the values of .config over
+# the base's defaults, where @overrides_kconfig//:rendered.config has the
+# base's. CONFIG_DEPENDENT_COUNT, which the base left out as CONFIG_FOO was
+# n, is written: the overrides met its dependency and gave it its default.
+diff_test(
+    name = "test_dot_config",
+    file1 = "dot_config.golden",
+    file2 = "@overrides_kconfig//:dot_config",
 )

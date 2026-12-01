@@ -1175,10 +1175,10 @@ fn write_invisible_writes_every_symbol() {
     let files =
         decoded_files(&Host::new().run(repository_request(&tmp.join("Kconfig"), json!({}))));
     assert!(!contains(&files, "rendered.config", "CONFIG_PATH"));
-    let unset = files["BUILD.bazel"].split("unset = [").nth(1).unwrap();
-    assert!(
-        unset.contains("\"CONFIG_PATH\",\n        \"CONFIG_DELAY\",\n        \"CONFIG_FLAG\",")
-    );
+    let unset = files["BUILD.bazel"].split("unset = {").nth(1).unwrap();
+    assert!(unset.contains(
+        "\"CONFIG_PATH\": \"\",\n        \"CONFIG_DELAY\": \"0\",\n        \"CONFIG_FLAG\": \"False\","
+    ));
 
     let response = Host::new().run(repository_request(
         &tmp.join("Kconfig"),
@@ -1193,7 +1193,7 @@ fn write_invisible_writes_every_symbol() {
         "{}",
         files["rendered.config"]
     );
-    assert!(!contains(&files, "BUILD.bazel", "unset = ["));
+    assert!(!contains(&files, "BUILD.bazel", "unset = {"));
     assert!(contains(
         &files,
         "BUILD.bazel",

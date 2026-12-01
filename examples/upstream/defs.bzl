@@ -5,7 +5,10 @@
 with the variables its Makefile exports, and `kconfig_conf_test` compares the
 `.config` it writes, whole but for its heading, with the `rendered.config` of
 the repository rules_kconfig generated from the same tree, defaults file and
-variables, with the parser of the tree's `kconfig_version`.
+variables, with the parser of the tree's `kconfig_version`; and its symbol
+lines with those of the repository's `:dot_config`, the `.config` the build
+writes from the settings, which under a `kconfig.overrides` is the
+transition's configuration.
 """
 
 load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
@@ -64,8 +67,37 @@ def conf_config(*, name, conf, kconfig, srcs, env, defconfig = None, old_conf = 
         **kwargs
     )
 
-def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None, old_conf = False, **kwargs):
-    """A test that a generated repository's `rendered.config` is the tree's own.
+def config_symbols(*, name, src, out, **kwargs):
+    """The symbol lines of a `.config`, without the comments around them.
+
+    `config_symbols.sh` keeps the `CONFIG_<name>=...` and
+    `# CONFIG_<name> is not set` lines: what `conf` and `:dot_config` write
+    alike, where `conf` also writes a heading and the menus' titles.
+
+    Args:
+        name: The name of the target.
+        src: The `.config`.
+        out: The name of the file written.
+        **kwargs: Common attributes for the `run_binary`.
+    """
+    run_binary(
+        name = name,
+        srcs = [src],
+        outs = [out],
+        args = [
+            "$(execpath {})".format(src),
+            "$(execpath {})".format(out),
+        ],
+        tool = "//:config_symbols",
+        **kwargs
+    )
+
+def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None, old_conf = False, dot_config = True, **kwargs):
+    """Tests that a generated repository's configuration is the tree's own.
+
+    `name` compares the repository's `rendered.config` with the `.config` the
+    tree's `conf` writes, and `<name>_dot_config` the symbol lines of the
+    repository's `:dot_config`, built, with the same.
 
     Args:
         name: The name of the test.
@@ -79,7 +111,10 @@ def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None,
         env: As `conf_config`.
         defconfig: As `conf_config`.
         old_conf: As `conf_config`.
-        **kwargs: Common attributes for the test.
+        dot_config: Whether to compare `:dot_config` too; not where a
+            `settings_labels` setting gives a symbol a value of the build's
+            that `conf` did not have.
+        **kwargs: Common attributes for the tests.
     """
     conf_config(
         name = name + "_conf",
@@ -95,5 +130,24 @@ def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None,
         failure_message = "{}//:rendered.config is not the `.config` the tree's own `conf` writes".format(repo),
         file1 = ":" + name + "_conf_body.txt",
         file2 = repo + "//:rendered.config",
+        **kwargs
+    )
+    if not dot_config:
+        return
+    config_symbols(
+        name = name + "_conf_symbols",
+        src = ":" + name + "_conf.config",
+        out = name + "_conf_symbols.txt",
+    )
+    config_symbols(
+        name = name + "_dot_config_symbols",
+        src = repo + "//:dot_config",
+        out = name + "_dot_config_symbols.txt",
+    )
+    diff_test(
+        name = name + "_dot_config",
+        failure_message = "{}//:dot_config does not have the symbol lines of the `.config` the tree's own `conf` writes".format(repo),
+        file1 = ":" + name + "_conf_symbols.txt",
+        file2 = ":" + name + "_dot_config_symbols.txt",
         **kwargs
     )

@@ -11,6 +11,7 @@
 # You can also invoke the generated macro locally to create config_settings
 # for custom values (see the kconfig_config_settings call below).
 
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_kconfig//kconfig:menuconfig.bzl", "menuconfig")
 load("@simple_kconfig//:settings.bzl", "kconfig_config_settings")
@@ -57,4 +58,13 @@ cc_test(
     name = "test_autoconf",
     srcs = ["test_autoconf.c"],
     deps = ["@simple_kconfig//:config"],
+)
+
+# The `.config` of the build, written from the flags: CONFIG_FOO=y as
+# .bazelrc sets it, the rest at their defaults, and CONFIG_DEPENDENT_COUNT
+# left out, as config.h leaves it undefined.
+diff_test(
+    name = "test_dot_config",
+    file1 = "dot_config.golden",
+    file2 = "@simple_kconfig//:dot_config",
 )

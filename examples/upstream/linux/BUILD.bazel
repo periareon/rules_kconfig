@@ -20,20 +20,24 @@ make_variable_setting(
     visibility = ["//visibility:public"],
 )
 
+# `:dot_config` of the x86 repositories has CONFIG_CC_VERSION_TEXT from
+# `:cc_path`, the toolchain's compiler, where `conf` wrote the probes' dummy
+# gcc; arm64's, without a labeled setting, is compared.
 [
     kconfig_conf_test(
         name = name,
         srcs = "@linux_src//:kconfig_files",
         conf = "@linux_src//:conf",
         defconfig = defconfig,
+        dot_config = dot_config,
         env = linux_env(arch),
         kconfig = "@linux_src//:Kconfig",
         repo = repo,
     )
-    for name, repo, arch, defconfig in [
-        ("x86_64_defconfig", "@linux_x86_64", "x86", ":configs/x86_64_defconfig"),
-        ("x86_64_alldefconfig", "@linux_x86", "x86", None),
-        ("arm64_defconfig", "@linux_arm64", "arm64", ":configs/arm64_defconfig"),
+    for name, repo, arch, defconfig, dot_config in [
+        ("x86_64_defconfig", "@linux_x86_64", "x86", ":configs/x86_64_defconfig", False),
+        ("x86_64_alldefconfig", "@linux_x86", "x86", None, False),
+        ("arm64_defconfig", "@linux_arm64", "arm64", ":configs/arm64_defconfig", True),
     ]
 ]
 

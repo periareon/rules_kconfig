@@ -149,6 +149,7 @@ The generated repository `@my_kconfig` contains:
 | `@my_kconfig//:CONFIG_FOO`             | `bool_flag` (default `False`)                 |
 | `@my_kconfig//:CONFIG_COUNT`           | `int_flag` (default `3`)                      |
 | `@my_kconfig//:config`                 | `cc_library` providing `config.h`             |
+| `@my_kconfig//:dot_config`             | the `.config` of the build, from the flags    |
 | `@my_kconfig//settings.CONFIG_FOO_Y`   | `config_setting` matching `CONFIG_FOO = true`  |
 | `@my_kconfig//settings.CONFIG_FOO_N`   | `config_setting` matching `CONFIG_FOO = false` |
 | `@my_kconfig//settings.CONFIG_COUNT_3` | `config_setting` matching `CONFIG_COUNT = 3`   |
@@ -198,6 +199,19 @@ Some trees' sources expect a `CONFIG_<name>` for every symbol instead.
 `conf` does: one the configuration gives no value goes to `rendered.config`,
 in its place, as `# CONFIG_<name> is not set` or with the empty value of its
 type (`CONFIG_<name>=""`, `CONFIG_<name>=0`), and `config.h` defines it so.
+
+### The `.config` of the build
+
+`@my_kconfig//:dot_config` is the `.config` of the configuration being
+built: every flag's current value, as the Kconfig tools write it, in the
+order of the menu. It reflects flags set on the command line and the
+overlay of a `kconfig.overrides`, where `rendered.config` is the
+configuration the repository was generated with. For a tree that embeds its
+configuration or reads it back, use `$(location @my_kconfig//:dot_config)`.
+
+The file agrees with `config.h`: a symbol the configuration gives no value
+is left out of both. A flag set on the command line is written as set; the
+tools' `olddefconfig` over the file settles what that shows or hides.
 
 ### Reacting to flags with `config_setting`
 
@@ -495,4 +509,5 @@ with_kconfig_overrides(
 ```
 
 Values explicitly set on the command line take precedence over the
-overlay.
+overlay. The overrides repository's `:config` and `:dot_config` are the
+`config.h` and `.config` of the overlaid configuration.

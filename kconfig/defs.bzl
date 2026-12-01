@@ -11,6 +11,8 @@ tag parses a Kconfig file tree and generates a repository containing:
 - A `bool_flag`, `int_flag`, or `string_flag` for every `config` symbol.
 - A `cc_library` target (`:config`) that provides `config.h` reflecting
   the active flag values.
+- A `:dot_config` target that writes the `.config` of the active flag
+  values.
 
 ```python
 kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")

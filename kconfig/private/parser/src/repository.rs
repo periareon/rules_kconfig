@@ -11,6 +11,7 @@ use crate::settings::{self, Default, Setting};
 use crate::{paths, render};
 
 const AUTOCONF_TEMPLATE: &str = r#"load("@rules_kconfig//kconfig/private:kconfig_autoconf.bzl", "kconfig_autoconf")
+load("@rules_kconfig//kconfig/private:kconfig_config.bzl", "kconfig_config")
 load("@rules_kconfig//kconfig/private:kconfig_savedefconfig.bzl", "kconfig_savedefconfig")
 load("@rules_kconfig//kconfig/private:kconfig_settings_group.bzl", "kconfig_settings_group")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
@@ -48,6 +49,17 @@ cc_library(
     hdrs = ["config.h"],
     includes = ["."],
     visibility = ["//visibility:public"],
+)
+
+kconfig_config(
+    name = "dot_config",
+    settings = [
+{settings}
+    ],
+    types = {
+{kconfig_types}
+    },
+{unset}    visibility = ["//visibility:public"],
 )
 
 kconfig_savedefconfig(
@@ -251,6 +263,59 @@ fn lines(items: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
     items.collect::<Vec<_>>().join(&b"\n"[..])
 }
 
+/// The settings as the labels of their build settings, one a line under
+/// `indent`: `prefix` is `:` in the repository's own BUILD file and the
+/// source repository's `@@name//:` in an overrides repository's.
+pub fn settings_labels(settings: &[Setting], prefix: &[u8], indent: &[u8]) -> Vec<u8> {
+    lines(
+        settings
+            .iter()
+            .map(|s| render::concat(&[indent, b"\"", prefix, b"CONFIG_", &s.name, b"\","])),
+    )
+}
+
+/// The attributes `kconfig_autoconf` and `kconfig_config` share, as the
+/// lines of a rule's `types`, and its `unset` attribute whole: the symbols
+/// the configuration gives no value, each with the value its setting has
+/// nonetheless, which the rules leave out while it keeps that value. Only
+/// where there are any, and not when every symbol is written.
+pub struct SettingsAttrs {
+    pub types: Vec<u8>,
+    pub unset: Vec<u8>,
+}
+
+pub fn settings_attrs(settings: &[Setting], write_invisible: bool) -> SettingsAttrs {
+    let types = lines(settings.iter().map(|s| {
+        render::concat(&[
+            b"        \"CONFIG_",
+            &s.name,
+            b"\": \"",
+            s.kconfig_type.as_bytes(),
+            b"\",",
+        ])
+    }));
+    let unset_lines = lines(
+        settings
+            .iter()
+            .filter(|s| !s.written && !write_invisible)
+            .map(|s| {
+                render::concat(&[
+                    b"        \"CONFIG_",
+                    &s.name,
+                    b"\": \"",
+                    &default_as_string(&s.default),
+                    b"\",",
+                ])
+            }),
+    );
+    let unset = if unset_lines.is_empty() {
+        Vec::new()
+    } else {
+        render::concat(&[b"    unset = {\n", &unset_lines, b"\n    },\n"])
+    };
+    SettingsAttrs { types, unset }
+}
+
 fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) -> Vec<u8> {
     let repo_name = request.repo_name;
     let labels = request.settings_labels;
@@ -346,11 +411,7 @@ fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) 
         }
     }
 
-    let settings_str = lines(
-        settings
-            .iter()
-            .map(|s| render::concat(&[b"        \":CONFIG_", &s.name, b"\","])),
-    );
+    let settings_str = settings_labels(settings, b":", b"        ");
     let defaults_str = lines(settings.iter().map(|s| {
         render::concat(&[
             b"        \"CONFIG_",
@@ -366,37 +427,15 @@ fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) 
             .filter(|s| s.rule == "tristate_flag")
             .map(|s| render::concat(&[b"        \"CONFIG_", &s.name, b"\": \"tristate\","])),
     );
-    let kconfig_types_str = lines(settings.iter().map(|s| {
-        render::concat(&[
-            b"        \"CONFIG_",
-            &s.name,
-            b"\": \"",
-            s.kconfig_type.as_bytes(),
-            b"\",",
-        ])
-    }));
-    // The symbols the configuration gives no value, which `autoconf.h`
-    // leaves undefined; the attribute only where there are any, and not
-    // when every symbol is written.
-    let unset_lines = lines(
-        settings
-            .iter()
-            .filter(|s| !s.written && !write_invisible)
-            .map(|s| render::concat(&[b"        \"CONFIG_", &s.name, b"\","])),
-    );
-    let unset_str = if unset_lines.is_empty() {
-        Vec::new()
-    } else {
-        render::concat(&[b"    unset = [\n", &unset_lines, b"\n    ],\n"])
-    };
+    let attrs = settings_attrs(settings, write_invisible);
     out.extend(render::template(
         AUTOCONF_TEMPLATE,
         &[
             ("settings", &settings_str),
             ("defaults", &defaults_str),
             ("types", &types_str),
-            ("kconfig_types", &kconfig_types_str),
-            ("unset", &unset_str),
+            ("kconfig_types", &attrs.types),
+            ("unset", &attrs.unset),
         ],
     ));
     out.extend(render::template(
