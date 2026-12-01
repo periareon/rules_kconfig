@@ -166,6 +166,8 @@ tag parses a Kconfig file tree and generates a repository containing:</p>
 <li>A <code>bool_flag</code>, <code>int_flag</code>, or <code>string_flag</code> for every <code>config</code> symbol.</li>
 <li>A <code>cc_library</code> target (<code>:config</code>) that provides <code>config.h</code> reflecting
 the active flag values.</li>
+<li>A <code>:dot_config</code> target that writes the <code>.config</code> of the active flag
+values.</li>
 </ul>
 <pre><code class="language-python">kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")
 kconfig.repo(
@@ -356,7 +358,9 @@ created with a <code>.config</code>, the overrides are stacked on top of those
 base values. The tree's <code>$(shell,...)</code> commands answer as they did for the
 source repository, from its manifest, and <code>rendered.config</code> is written as
 the source repository's was (<code>write_invisible</code>). Generates a <code>defs.bzl</code>
-containing a Starlark transition and wrapper rule that apply the overrides.</p>
+containing a Starlark transition and wrapper rule that apply the overrides,
+and <code>:config</code> and <code>:dot_config</code>, the <code>config.h</code> and the <code>.config</code> of the
+overlaid configuration.</p>
 <p>Values explicitly set on the command line take precedence over the overlay.</p>
 <p>The generated <code>defs.bzl</code> creates the transition and rule:</p>
 <div class="table-wrapper"><table><thead><tr><th>rule</th><th>description</th></tr></thead><tbody>
@@ -393,7 +397,7 @@ kconfig_repository(<a href="#kconfig_repository-name">name</a>, <a href="#kconfi
 <p>The generated repository contains a <code>bool_flag</code>, <code>int_flag</code>, or <code>string_flag</code>
 for every <code>config</code> symbol found in the Kconfig tree, plus a <code>cc_library</code>
 target (<code>:config</code>) providing a <code>config.h</code> header that reflects the active
-flag values.</p>
+flag values, and <code>:dot_config</code>, the <code>.config</code> of those values.</p>
 <p>The Kconfig source tree is symlinked into <code>kconfig_srcs/</code> and a
 <code>kconfig.manifest.json</code> records the root file and all visited files.
 A repo-named symlink (e.g. <code>@my_kconfig//:my_kconfig</code>) points to
