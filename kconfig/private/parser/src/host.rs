@@ -236,16 +236,21 @@ impl Host {
         )
     }
 
-    /// What the `$(shell,...)` commands answered so far, by command, for the
-    /// manifest to keep: the output as text, with the `\r\n` of a shell on
-    /// Windows as `\n`, so that a manifest reads the same on every host.
-    pub fn shell_answers(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+    /// What the `$(shell,...)` commands answered, by command, for the
+    /// manifest to keep: the command with the tree's path as `$(srctree)`,
+    /// as the `shell` of a `kconfig.repo` names it, and the output as text,
+    /// with the `\r\n` of a shell on Windows as `\n`, so that a manifest
+    /// reads the same on every host.
+    pub fn shell_answers(&self, srctree: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
         self.shell_results
             .iter()
             .filter_map(|(command, result)| {
-                result
-                    .as_ref()
-                    .map(|result| (command.clone(), text::crlf_to_lf(&result.stdout)))
+                result.as_ref().map(|result| {
+                    (
+                        text::replace(command, srctree, b"$(srctree)"),
+                        text::crlf_to_lf(&result.stdout),
+                    )
+                })
             })
             .collect()
     }
@@ -370,8 +375,23 @@ mod tests {
         let mut host = Host::new(&request);
         assert_eq!(host.shell(b"echo").unwrap(), b"a b");
         assert_eq!(
-            host.shell_answers(),
+            host.shell_answers(b"/tree"),
             vec![(b"echo".to_vec(), b"a\nb\n".to_vec())]
+        );
+    }
+
+    #[test]
+    fn shell_answers_name_the_tree_as_srctree() {
+        let request =
+            Request::parse(br#"{"shell": {"/tree/scripts/v.sh /tree/cc": {"stdout": "1\n"}}}"#)
+                .unwrap();
+        let host = Host::new(&request);
+        assert_eq!(
+            host.shell_answers(b"/tree"),
+            vec![(
+                b"$(srctree)/scripts/v.sh $(srctree)/cc".to_vec(),
+                b"1\n".to_vec()
+            )]
         );
     }
 }

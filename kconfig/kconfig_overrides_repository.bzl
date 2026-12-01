@@ -2,7 +2,6 @@
 
 load(
     "//kconfig/private:parser_backend.bzl",
-    "host_independent",
     "new_request",
     "run_parser",
     "seed_file",
@@ -58,7 +57,18 @@ def _inputs(repository_ctx):
 
 def _generate_with_parser(repository_ctx, backend, inputs):
     """Run the parser, which reads the Kconfig tree through this rule."""
-    request = new_request(repository_ctx, "overrides", inputs.kconfig_root, inputs.srctree, env = inputs.env)
+
+    # The source repository's answers to the tree's `$(shell,...)` commands,
+    # as its manifest recorded them: the configuration is the source's with
+    # other values, not another's answers.
+    request = new_request(
+        repository_ctx,
+        "overrides",
+        inputs.kconfig_root,
+        inputs.srctree,
+        env = inputs.env,
+        shell = inputs.shell,
+    )
     request["config"] = str(inputs.config)
     request["base_config"] = str(inputs.base_config) if inputs.base_config else None
     request["kconfig_repo"] = inputs.kconfig_repo
@@ -70,21 +80,13 @@ def _generate_with_parser(repository_ctx, backend, inputs):
     seed_file(repository_ctx, request, inputs.config)
     if inputs.base_config:
         seed_file(repository_ctx, request, inputs.base_config)
-
-    # The probes answer as they did for the source repository: the
-    # configuration is the source's with other values, not another host's
-    # probes.
-    for command, stdout in inputs.shell.items():
-        request["shell"][command] = {"stdout": stdout}
-
     response = run_parser(repository_ctx, backend, request, env = inputs.env)
     write_files(repository_ctx, response["files"])
-    return host_independent(request, replayed = inputs.shell)
 
 def _kconfig_overrides_repository_impl(repository_ctx):
     inputs = _inputs(repository_ctx)
 
-    reproducible = _generate_with_parser(repository_ctx, select_backend(repository_ctx), inputs)
+    _generate_with_parser(repository_ctx, select_backend(repository_ctx), inputs)
 
     repository_ctx.watch(inputs.config)
 
@@ -92,9 +94,9 @@ def _kconfig_overrides_repository_impl(repository_ctx):
         repository_ctx.name,
     ))
 
-    # As in `kconfig_repository`: a reproducible repository may come from the
-    # repo contents cache.
-    if reproducible and hasattr(repository_ctx, "repo_metadata"):
+    # As in `kconfig_repository`: a function of its inputs, so it may come
+    # from the repo contents cache.
+    if hasattr(repository_ctx, "repo_metadata"):
         return repository_ctx.repo_metadata(reproducible = True)
     return None
 

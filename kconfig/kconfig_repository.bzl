@@ -2,7 +2,6 @@
 
 load(
     "//kconfig/private:parser_backend.bzl",
-    "host_independent",
     "new_request",
     "run_parser",
     "seed_file",
@@ -23,17 +22,16 @@ def _config_ws_path(label):
     return (label.package + "/" + label.name).lstrip("/")
 
 def _generate_with_parser(repository_ctx, backend, kconfig, repo_name):
-    """Run the parser, which reads the Kconfig tree through this rule."""
+    """Run the parser, which reads the Kconfig tree through this rule; the manifest."""
     env = dict(repository_ctx.attr.env)
-
-    # A variable that names a file, such as a downloaded toolchain's compiler:
-    # its path, which the manifest records for the overrides layered on this
-    # repository.
-    for label, name in repository_ctx.attr.env_labels.items():
-        path = repository_ctx.path(label)
-        repository_ctx.watch(path)
-        env[name] = str(path)
-    request = new_request(repository_ctx, "repository", kconfig, kconfig.dirname, env = env)
+    request = new_request(
+        repository_ctx,
+        "repository",
+        kconfig,
+        kconfig.dirname,
+        env = env,
+        shell = repository_ctx.attr.shell,
+    )
     request["repo_name"] = repo_name
     request["kconfig_version"] = repository_ctx.attr.kconfig_version
     request["parser_version"] = parser_version(repository_ctx.attr.kconfig_version, repository_ctx.name)
@@ -53,10 +51,7 @@ def _generate_with_parser(repository_ctx, backend, kconfig, repo_name):
         seed_file(repository_ctx, request, defaults)
     response = run_parser(repository_ctx, backend, request, env = env)
     write_files(repository_ctx, response["files"])
-    return struct(
-        manifest = response["manifest"],
-        reproducible = host_independent(request),
-    )
+    return response["manifest"]
 
 # What a Kconfig file or a script of the tree runs or reads, by the forms the
 # kernel's and U-Boot's use: a path through `srctree`, or a sibling as
@@ -123,15 +118,15 @@ def _kconfig_repository_impl(repository_ctx):
     kconfig = repository_ctx.path(repository_ctx.attr.kconfig)
     repo_name = repository_ctx.attr.apparent_name or repository_ctx.name
     manifest_file = repository_ctx.path("kconfig.manifest.json")
-    generated = _generate_with_parser(repository_ctx, select_backend(repository_ctx), kconfig, repo_name)
+    manifest = _generate_with_parser(repository_ctx, select_backend(repository_ctx), kconfig, repo_name)
 
     kconfig_dir = kconfig.dirname
-    for f in generated.manifest["files"]:
+    for f in manifest["files"]:
         src = kconfig_dir.get_child(f)
         repository_ctx.watch(src)
         repository_ctx.symlink(src, "kconfig_srcs/" + f)
-    for f in _tree_files(repository_ctx, generated.manifest, kconfig_dir):
-        if f not in generated.manifest["files"]:
+    for f in _tree_files(repository_ctx, manifest, kconfig_dir):
+        if f not in manifest["files"]:
             repository_ctx.symlink(kconfig_dir.get_child(f), "kconfig_srcs/" + f)
 
     repository_ctx.symlink(manifest_file, repo_name)
@@ -140,9 +135,10 @@ def _kconfig_repository_impl(repository_ctx):
         repository_ctx.name,
     ))
 
-    # A reproducible repository may be taken from the repo contents cache
-    # instead of generated again.
-    if generated.reproducible and hasattr(repository_ctx, "repo_metadata"):
+    # The repository is a function of its recorded inputs, nothing having
+    # been run, so it may be taken from the repo contents cache instead of
+    # generated again.
+    if hasattr(repository_ctx, "repo_metadata"):
         return repository_ctx.repo_metadata(reproducible = True)
     return None
 
@@ -180,23 +176,12 @@ directly.
         "env": attr.string_dict(
             doc = """\
 Environment variables for the Kconfig tree: what `$(NAME)` and `option env`
-read, and the environment of `$(shell,...)` commands, over the repository
+read, and so the text of its `$(shell,...)` commands, over the repository
 rule's own environment (`--repo_env`). The kernel's tree reads `ARCH`,
 `SRCARCH`, `CC`, `LD` and others its Makefile exports, so that several
 architectures' repositories can be generated in one workspace. The variables
 are recorded in the manifest and apply to `kconfig_overrides_repository`
 layered on the repository.
-""",
-            default = {},
-        ),
-        "env_labels": attr.label_keyed_string_dict(
-            doc = """\
-Files as environment variables for the Kconfig tree: each label's path is
-the value of the variable it maps to, over `env`. For the tools a tree's
-`$(shell,...)` probes run, `CC`, `LD` or `RUSTC`, a label into a downloaded
-toolchain's repository (`@llvm_toolchain_llvm//:bin/clang`) runs that
-toolchain's binary on the host; a repository rule cannot resolve the
-toolchain Bazel would pick for a platform.
 """,
             default = {},
         ),
@@ -231,6 +216,18 @@ configuration (e.g. toolchain-derived values like compiler version).
         ),
         "settings_options": attr.string_list_dict(
             doc = "Optional map of CONFIG_* names to lists of string values for generated config_settings.",
+            default = {},
+        ),
+        "shell": attr.string_dict(
+            doc = """\
+What the tree's `$(shell,...)` commands answer, by command: the command as
+the tree expands it, with `$(srctree)` for the tree's directory
+(`"$(srctree)/scripts/cc-version.sh gcc": "GCC 130300\\n"`), and the output
+the tree's own build would get. The repository rule runs nothing: a command
+with no answer here is an error that lists the commands, ready to fill in.
+The answers are recorded in the manifest for the overrides layered on the
+repository.
+""",
             default = {},
         ),
         "tools": attr.label_keyed_string_dict(

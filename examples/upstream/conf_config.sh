@@ -5,9 +5,10 @@
 # `rendered.config`. `conf_config` of defs.bzl runs this with `run_binary`.
 #
 #   conf_config.sh --conf PATH --kconfig PATH --out PATH --body PATH
-#                  [--defconfig PATH] [--old-conf]
+#                  [--defconfig PATH] [--old-conf] [--cc PATH]
 #
-# The tree's variables come through the environment. `--old-conf` is for the
+# The tree's variables come through the environment; `--cc` sets `CC` to a
+# file's path, a stand-in compiler of the workspace. `--old-conf` is for the
 # `conf` of kernels before 2.6.37, as BusyBox's: `-d` and `-D FILE` where the
 # current one takes `--alldefconfig` and `--defconfig=FILE`, and `.config`
 # written to the working directory, as there is no `KCONFIG_CONFIG`; it runs
@@ -24,6 +25,7 @@ while [ $# -gt 0 ]; do
         --out) out="$PWD/$2"; shift 2 ;;
         --body) body="$PWD/$2"; shift 2 ;;
         --old-conf) old_conf=1; shift ;;
+        --cc) export CC="$PWD/$2"; shift 2 ;;
         *) echo "conf_config.sh: unknown argument $1" >&2; exit 2 ;;
     esac
 done

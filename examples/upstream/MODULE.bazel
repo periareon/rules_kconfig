@@ -59,19 +59,14 @@ http_archive(
 # compiler and linker probe the same way on every host.
 LINUX_ENV = {
     "BINDGEN": "no-bindgen",
+    "CC": "scripts/dummy-tools/gcc",
     "CC_VERSION_TEXT": "gcc (scripts/dummy-tools/gcc)",
     "KERNELVERSION": "6.12.0",
+    "LD": "scripts/dummy-tools/ld",
+    "NM": "scripts/dummy-tools/nm",
+    "OBJCOPY": "scripts/dummy-tools/objcopy",
+    "PAHOLE": "scripts/dummy-tools/pahole",
     "RUSTC": "no-rustc",
-}
-
-# The tools the probes run, as files: a toolchain repository's binaries would
-# go here the same way (`"@llvm_toolchain_llvm//:bin/clang": "CC"`).
-LINUX_TOOLS = {
-    "@linux_src//:scripts/dummy-tools/gcc": "CC",
-    "@linux_src//:scripts/dummy-tools/ld": "LD",
-    "@linux_src//:scripts/dummy-tools/nm": "NM",
-    "@linux_src//:scripts/dummy-tools/objcopy": "OBJCOPY",
-    "@linux_src//:scripts/dummy-tools/pahole": "PAHOLE",
 }
 
 U_BOOT_ENV = {
@@ -79,6 +74,151 @@ U_BOOT_ENV = {
     "CC_VERSION_TEXT": "gcc",
     "LD": "ld",
     "UBOOTVERSION": "2025.10",
+}
+
+# What the trees' `$(shell,...)` commands answer. The repository rule runs
+# none of them: each `kconfig.repo` gives the answers, by the command as the
+# tree expands it with the variables above, and the oracle runs the same
+# commands in the tree. Linux's are the dummy tools' answers, the same for
+# both architectures but for the probes of each; U-Boot's are those of
+# uboot/dummy-gcc, the stand-in its tree lacks, which answers as GCC 13.3
+# does. A command the tables lack fails the repository with the commands to
+# add, in this form.
+LINUX_SHELL = {
+    "$(srctree)/scripts/as-version.sh scripts/dummy-tools/gcc ": "GNU 25000\n",
+    "$(srctree)/scripts/cc-version.sh scripts/dummy-tools/gcc": "GCC 200000\n",
+    "$(srctree)/scripts/ld-version.sh scripts/dummy-tools/ld": "BFD 25000\n",
+    "$(srctree)/scripts/pahole-version.sh scripts/dummy-tools/pahole": "9999\n",
+    "$(srctree)/scripts/rustc-llvm-version.sh no-rustc": "0\n",
+    "$(srctree)/scripts/rustc-version.sh no-rustc": "0\n",
+    "no-bindgen --version workaround-for-0.69.0 2>/dev/null": "",
+    "scripts/dummy-tools/gcc -print-file-name=plugin": "scripts/dummy-tools/dummy-plugin-dir\n",
+    "set -- BFD 25000 && echo $1": "BFD\n",
+    "set -- BFD 25000 && echo $2": "25000\n",
+    "set -- GCC 200000 && echo $1": "GCC\n",
+    "set -- GCC 200000 && echo $2": "200000\n",
+    "set -- GNU 25000 && echo $1": "GNU\n",
+    "set -- GNU 25000 && echo $2": "25000\n",
+    "{  --help | head -n 1 | grep -qi llvm; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{  -c \"import lxml\"; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ $(srctree)/scripts/cc-can-link.sh scripts/dummy-tools/gcc    n -static; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ $(srctree)/scripts/cc-can-link.sh scripts/dummy-tools/gcc    n; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ $(srctree)/scripts/rust_is_available.sh; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ command -v scripts/dummy-tools/gcc; } >/dev/null 2>&1 && echo \"n\" || echo \"y\"": "n\n",
+    "{ command -v scripts/dummy-tools/ld; } >/dev/null 2>&1 && echo \"n\" || echo \"y\"": "n\n",
+    "{ echo '__attribute__((no_profile_instrument_function)) int x();' | scripts/dummy-tools/gcc -x c - -c -o /dev/null -Werror; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ echo 'int foo(int *x) { asm goto (\".long (%l[bar]) - .\": \"+m\"(*x) ::: bar); return *x; bar: return 0; }' | $CC -x c - -c -o /dev/null; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ echo 'int foo(int x) { asm goto (\"\": \"=r\"(x) ::: bar); return x; bar: return 0; }' | scripts/dummy-tools/gcc -x c - -c -o /dev/null; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ echo 'void foo(void) { asm inline (\"\"); }' | scripts/dummy-tools/gcc -x c - -c -o /dev/null; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ env \"CC=scripts/dummy-tools/gcc\" \"LD=scripts/dummy-tools/ld\" \"NM=scripts/dummy-tools/nm\" \"OBJCOPY=scripts/dummy-tools/objcopy\" $(srctree)/scripts/tools-support-relr.sh; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \".uleb128 .Lexpr_end4 - .Lexpr_start3\\n.Lexpr_start3:\\n.Lexpr_end4:\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/gcc -Werror -m32 -E -x c /dev/null -o /dev/null; } >/dev/null 2>&1 && echo \"-m32\" || echo \"\"": "\n",
+    "{ scripts/dummy-tools/gcc -Werror -m64 -E -x c /dev/null -o /dev/null; } >/dev/null 2>&1 && echo \"-m64\" || echo \"\"": "\n",
+    "{ scripts/dummy-tools/ld -v --compress-debug-sections=zlib; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/ld -v --compress-debug-sections=zstd; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/ld -v --gc-sections; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/ld -v --orphan-handling=error; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/ld -v --orphan-handling=warn; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/nm --help | head -n 1 | grep -qi llvm; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ test \"BFD\" = BFD; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ test \"BFD\" = LLD; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ test \"GCC\" = Clang; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ test \"GCC\" = GCC; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ test \"GNU\" = GNU; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ test \"GNU\" = LLVM; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ test -e scripts/dummy-tools/dummy-plugin-dir/include/plugin-version.h; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ test -z \"BFD 25000\"; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ test -z \"GCC 200000\"; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ test -z \"GNU 25000\"; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror   -fmin-function-alignment=8 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror   -fsanitize=kernel-address -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror   -fsanitize=kernel-hwaddress -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -Wimplicit-fallthrough=5 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -Wunreachable-code-fallthrough -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -ffunction-sections -fdata-sections -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -frandomize-layout-seed-file=/dev/null -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize-coverage=trace-cmp -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize-coverage=trace-pc -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=alignment -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=array-bounds -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=bool -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=bounds-strict -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=enum -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=integer-divide-by-zero -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=kcfi -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=kcfi -fsanitize-cfi-icall-experimental-normalize-integers -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=kernel-address --param asan-kernel-mem-intrinsic-prefix=1 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=kernel-address -mllvm -asan-kernel-mem-intrinsic-prefix=1 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=kernel-memory -fsanitize-memory-param-retval -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=kernel-memory -mllvm -msan-disable-checks=1 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=shift -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=signed-integer-overflow -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=thread --param tsan-compound-read-before-write=1 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=thread --param tsan-distinguish-volatile=1 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=thread -mllvm -tsan-compound-read-before-write=1 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=thread -mllvm -tsan-distinguish-volatile=1 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fsanitize=unreachable -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fstack-protector -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fstack-protector-strong -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -ftrivial-auto-var-init=pattern -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -ftrivial-auto-var-init=zero -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -ftrivial-auto-var-init=zero -enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fzero-call-used-regs=used-gpr -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -gsplit-dwarf -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -gz=zlib -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -gz=zstd -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -mrecord-mcount -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  n -D__SIZEOF_INT128__=0 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+}
+
+LINUX_X86_SHELL = {
+    "{ $(srctree)/scripts/gcc-x86_32-has-stack-protector.sh scripts/dummy-tools/gcc ; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ $(srctree)/scripts/gcc-x86_64-has-stack-protector.sh scripts/dummy-tools/gcc ; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ echo 'int __seg_fs fs; int __seg_gs gs;' | scripts/dummy-tools/gcc -x c - -S -o /dev/null; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"endbr64\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"sha1msg1 %xmm0,%xmm1\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"sha256msg1 %xmm0,%xmm1\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"tpause %ecx\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"vaesenc %ymm0,%ymm1,%ymm2\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"vgf2p8mulb %xmm0,%xmm1,%xmm2\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"vpclmulqdq \\$0x10,%ymm0,%ymm1,%ymm2\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"vpmovm2b %k1,%zmm5\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"wrussq %rax,(%rbx)\" | scripts/dummy-tools/gcc  n -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/objcopy --version | head -n1 | grep -qv llvm; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror   -fcf-protection=branch -mindirect-branch-register -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fpatchable-function-entry=16 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -mfunction-return=thunk-extern -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -mharden-sls=all -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+}
+
+LINUX_ARM64_SHELL = {
+    "{ printf \"%b\\n\" \".arch armv8.2-a+sha3\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \".arch armv8.5-a+memtag\\nstgm xzr,[x0]\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \".arch_extension lse\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \".arch_extension rcpc\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \".cfi_startproc\\n.cfi_negate_ra_state\\n.cfi_endproc\\n\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ printf \"%b\\n\" \"1:\\n.inst 0\\n.rept . - 1b\\n\\nnop\\n.endr\\n\" | scripts/dummy-tools/gcc   -Wa,--fatal-warnings -c -x assembler-with-cpp -o /dev/null -; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ scripts/dummy-tools/ld -v --fix-cortex-a53-843419; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror   -fsanitize=shadow-call-stack -ffixed-x18 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -Wa,-march=armv8.2-a -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -Wa,-march=armv8.3-a -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -Wa,-march=armv8.4-a -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -Wa,-march=armv8.5-a -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -fpatchable-function-entry=2 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -mbranch-protection=pac-ret+leaf -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -mbranch-protection=pac-ret+leaf+bti -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -msign-return-address=all -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ trap \"rm -rf .tmp_$$\" EXIT; mkdir .tmp_$$; scripts/dummy-tools/gcc -Werror  -mstack-protector-guard=sysreg -mstack-protector-guard-reg=sp_el0 -mstack-protector-guard-offset=0 -c -x c /dev/null -o .tmp_$$/tmp.o; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+}
+
+U_BOOT_SHELL = {
+    "$(srctree)/scripts/clang-version.sh gcc": "0\n",
+    "$(srctree)/scripts/gcc-version.sh -p gcc | sed 's/^0*//'": "130300\n",
+    "{ echo 'void foo(void) { asm inline (\"\"); }' | gcc -x c - -c -o /dev/null; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ gcc --version | head -n 1 | grep -q clang; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
+    "{ gcc --version | head -n 1 | grep -q gcc; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ gcc -dM -E -x c /dev/null | grep -q '^#define \\<_LP64\\>'; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    "{ sdl2-config --version; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "n\n",
 }
 
 kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")
@@ -104,11 +244,11 @@ kconfig.repo(
         "ARCH": "x86",
         "SRCARCH": "x86",
     },
-    env_labels = LINUX_TOOLS,
     kconfig = "@linux_src//:Kconfig",
     # In config.h, the compiler Bazel's C++ toolchain resolved, not the
     # variable the probes ran with (see linux/BUILD.bazel).
     settings_labels = {"//linux:cc_path": "CONFIG_CC_VERSION_TEXT"},
+    shell = LINUX_SHELL | LINUX_X86_SHELL,
 )
 kconfig.overrides(
     name = "linux_x86_64",
@@ -122,8 +262,8 @@ kconfig.repo(
         "ARCH": "arm64",
         "SRCARCH": "arm64",
     },
-    env_labels = LINUX_TOOLS,
     kconfig = "@linux_src//:Kconfig",
+    shell = LINUX_SHELL | LINUX_ARM64_SHELL,
 )
 
 # U-Boot: the tree, and two boards' defconfigs as the tree carries them.
@@ -134,6 +274,7 @@ kconfig.repo(
     env = U_BOOT_ENV,
     kconfig = "@u_boot_src//:Kconfig",
     kconfig_version = "4.19",
+    shell = U_BOOT_SHELL,
 )
 kconfig.overrides(
     name = "u_boot_qemu_arm64",

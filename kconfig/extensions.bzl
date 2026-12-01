@@ -29,19 +29,10 @@ _REPO = tag_class(
         "env": attr.string_dict(
             doc = """\
 Environment variables for the Kconfig tree: what `$(NAME)` and `option env`
-read, and the environment of `$(shell,...)` commands, over the repository
+read, and so the text of its `$(shell,...)` commands, over the repository
 rule's own environment (`--repo_env`). The kernel's tree reads `ARCH`,
 `SRCARCH`, `CC`, `LD` and others its Makefile exports, so that several
 architectures' repositories can be generated in one workspace.
-""",
-            default = {},
-        ),
-        "env_labels": attr.label_keyed_string_dict(
-            doc = """\
-Files as environment variables for the Kconfig tree, each label mapped to
-the name of its variable: a downloaded toolchain's compiler as `CC`, for
-the tree's `$(shell,...)` probes to run (`{"@llvm_toolchain_llvm//:bin/clang": "CC"}`).
-The label's path is the value, over `env`.
 """,
             default = {},
         ),
@@ -68,6 +59,18 @@ like compiler version).
         ),
         "settings_options": attr.string_list_dict(
             doc = "Optional map of CONFIG_* names to lists of string values for generated config_settings.",
+            default = {},
+        ),
+        "shell": attr.string_dict(
+            doc = """\
+What the tree's `$(shell,...)` commands answer, by command: the command as
+the tree expands it, with `$(srctree)` for the tree's directory
+(`"$(srctree)/scripts/cc-version.sh gcc": "GCC 130300\\n"`), and the output
+the tree's own build would get. The repository rule runs nothing: a command
+with no answer here is an error that lists the commands, ready to fill in.
+The answers are recorded in the manifest for the overrides layered on the
+repository.
+""",
             default = {},
         ),
         "write_invisible": attr.bool(
@@ -146,11 +149,11 @@ def _kconfig_impl(module_ctx):
                 apparent_name = tag.name,
                 defaults = tag.defaults,
                 env = tag.env,
-                env_labels = tag.env_labels,
                 kconfig = tag.kconfig,
                 kconfig_version = tag.kconfig_version,
                 settings_labels = settings_labels,
                 settings_options = tag.settings_options,
+                shell = tag.shell,
                 tools = tools,
                 write_invisible = tag.write_invisible,
                 wasm_module = wasm_module,

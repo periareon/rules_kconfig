@@ -1,0 +1,13 @@
+#!/bin/sh
+# A stand-in for U-Boot's `$(CC)`, as the kernel's scripts/dummy-tools are
+# for its own: U-Boot's tree carries none, and the host's compiler would
+# answer its probes differently on each host. It answers as GCC 13.3.0 on a
+# 64-bit host, which is what MODULE.bazel's U_BOOT_SHELL records: `--version`
+# names gcc, `-E` of `__GNUC__` and the like (scripts/gcc-version.sh) gives
+# the version, `-dM -E` defines `_LP64`, and anything else succeeds, as
+# `cc-option` reads the exit code.
+case " $* " in
+    *" --version "*) echo "gcc (dummy) 13.3.0" ;;
+    *" -dM "*) echo "#define _LP64 1" ;;
+    *" -E "*) sed 's/__GNUC__/13/; s/__GNUC_MINOR__/3/; s/__GNUC_PATCHLEVEL__/0/' ;;
+esac

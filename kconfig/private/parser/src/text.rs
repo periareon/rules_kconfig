@@ -169,6 +169,25 @@ pub fn crlf_to_lf(text: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The text with every `from` as `to`.
+pub fn replace(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    if from.is_empty() {
+        return text.to_vec();
+    }
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i..].starts_with(from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(text[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 pub fn rstrip_newlines(text: &[u8]) -> &[u8] {
     let mut end = text.len();
     while end > 0 && text[end - 1] == b'\n' {
@@ -291,6 +310,15 @@ pub fn python_int(text: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_every_occurrence() {
+        assert_eq!(
+            replace(b"/t/a /t/b", b"/t", b"$(srctree)"),
+            b"$(srctree)/a $(srctree)/b"
+        );
+        assert_eq!(replace(b"abc", b"", b"x"), b"abc");
+    }
 
     #[test]
     fn splits_lines() {

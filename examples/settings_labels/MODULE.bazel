@@ -16,13 +16,18 @@ local_path_override(
 
 kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")
 
-# The original repository.  CONFIG_VERSION uses $(shell,...) in Kconfig,
-# so we replace it with a user-provided rule via settings_labels.
+# The original repository. CONFIG_VERSION's default is $(shell,echo 99):
+# the repository rule runs no command, so `shell` gives what the tree's
+# build would get, and `settings_labels` replaces the symbol with a rule
+# that supplies the build's value.
 kconfig.repo(
     name = "setting_labels_kconfig",
     kconfig = "//:Kconfig",
     settings_labels = {
         "//:version_setting": "CONFIG_VERSION",
+    },
+    shell = {
+        "echo 99": "99\n",
     },
 )
 
