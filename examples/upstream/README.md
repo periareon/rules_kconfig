@@ -16,9 +16,13 @@ built from the tree (with the `bison` and `flex` modules where the tree does
 not ship the generated parser), writes the `.config` of `make <defconfig>`
 or `make alldefconfig` with the same variables (`conf_config.sh`, run with
 `run_binary`), and a `diff_test` compares the two whole, but for the heading
-`conf` writes (see `defs.bzl`). A `cc_test` per board includes the generated
-`config.h`; for an overrides repository that is the base's `config.h` under
-the overrides' transition.
+`conf` writes (see `defs.bzl`), and a second the symbol lines of the
+repository's `:dot_config`, the `.config` the build writes from the
+settings, with the same (`config_symbols.sh`); for an overrides repository
+that is written from the base's settings under the overrides' transition,
+the configuration of the build rather than the base's, which is what a tree
+that embeds its `.config` should get. A `cc_test` per board includes the
+generated `config.h`, an overrides repository's written the same way.
 
 The example is about the `kconfig` module extension, not the trees: nothing
 of Linux, U-Boot or BusyBox is built but `conf`, the ten or so C files of

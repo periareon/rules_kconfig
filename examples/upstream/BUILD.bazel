@@ -1,5 +1,6 @@
 # The cases are under linux/, uboot/ and busybox/; defs.bzl has what they
-# share, and conf_config.sh runs a tree's own `conf` for them.
+# share, conf_config.sh runs a tree's own `conf` for them, and
+# config_symbols.sh takes the symbol lines of a `.config`.
 
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
@@ -8,5 +9,11 @@ exports_files(["defs.bzl"])
 sh_binary(
     name = "conf_config",
     srcs = ["conf_config.sh"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "config_symbols",
+    srcs = ["config_symbols.sh"],
     visibility = ["//visibility:public"],
 )

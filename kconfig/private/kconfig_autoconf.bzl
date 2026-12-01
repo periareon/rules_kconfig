@@ -65,7 +65,7 @@ def _kconfig_autoconf_impl(ctx):
     define_results = {}
     unquoted = []
 
-    unset = {name: None for name in ctx.attr.unset}
+    unset = ctx.attr.unset
     for setting in ctx.attr.settings:
         info = setting[BuildSettingInfo]
         name = setting.label.name
@@ -73,11 +73,12 @@ def _kconfig_autoconf_impl(ctx):
         if type(value) not in ("bool", "int", "string"):
             fail("Unsupported build setting type for {}: {}".format(name, type(value)))
 
-        # `unset` is the generated configuration's view. Under an overrides
-        # transition the same setting can carry a value (an invisible symbol
-        # whose dependencies the overlay meets), and then it defines as any
-        # other; only the empty value is still "no value".
-        if name in unset and value in (False, 0, "", "n"):
+        # `unset` is the generated configuration's view, with the value each
+        # setting has nonetheless (the parser's calculation for a symbol
+        # without one: `0`, or `0x0`, or a range's bound). A transition or
+        # the command line can give the setting another value, and then it
+        # defines as any other.
+        if name in unset and str(value) == unset[name]:
             continue
 
         define = _define(name, value, ctx.attr.types.get(name))
@@ -123,9 +124,9 @@ the tools leave out of `autoconf.h` so that `#ifdef` can tell.
             doc = "The Kconfig type of each setting (`bool`, `tristate`, `int`, `hex`, `string`), by `CONFIG_*` name. A setting without one is rendered by the look of its value.",
             default = {},
         ),
-        "unset": attr.string_list(
-            doc = "The `CONFIG_*` names of settings the configuration gives no value, which define nothing. A build setting always has a value, so the generated repository lists the symbols the Kconfig tools would leave out of `autoconf.h` here. One that a transition gives a value anyway defines it.",
-            default = [],
+        "unset": attr.string_dict(
+            doc = "The settings the configuration gives no value, by `CONFIG_*` name, which define nothing: a build setting always has a value, so the generated repository lists the symbols the Kconfig tools would leave out of `autoconf.h` here, each with the value its setting has nonetheless, as a string (`False`, `0`, `0x0`, the empty string). One a transition or the command line gives another value defines it.",
+            default = {},
         ),
     },
     provides = [CcAutoconfInfo],

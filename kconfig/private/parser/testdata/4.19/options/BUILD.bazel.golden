@@ -71,6 +71,7 @@ bool_flag(
     visibility = ["//visibility:public"],
 )
 load("@rules_kconfig//kconfig/private:kconfig_autoconf.bzl", "kconfig_autoconf")
+load("@rules_kconfig//kconfig/private:kconfig_config.bzl", "kconfig_config")
 load("@rules_kconfig//kconfig/private:kconfig_savedefconfig.bzl", "kconfig_savedefconfig")
 load("@rules_kconfig//kconfig/private:kconfig_settings_group.bzl", "kconfig_settings_group")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
@@ -131,10 +132,10 @@ kconfig_autoconf(
         "CONFIG_PICK_A": "bool",
         "CONFIG_PICK_B": "bool",
     },
-    unset = [
-        "CONFIG_DRIVER_B",
-        "CONFIG_DRIVER_B_RANGE",
-    ],
+    unset = {
+        "CONFIG_DRIVER_B": "False",
+        "CONFIG_DRIVER_B_RANGE": "0",
+    },
     visibility = ["//visibility:public"],
 )
 
@@ -150,6 +151,47 @@ cc_library(
     name = "config",
     hdrs = ["config.h"],
     includes = ["."],
+    visibility = ["//visibility:public"],
+)
+
+kconfig_config(
+    name = "dot_config",
+    settings = [
+        ":CONFIG_FOO",
+        ":CONFIG_COUNT",
+        ":CONFIG_LABEL",
+        ":CONFIG_ADDR",
+        ":CONFIG_MODULES",
+        ":CONFIG_DRIVER_A",
+        ":CONFIG_DRIVER_B",
+        ":CONFIG_DRIVER_B_RANGE",
+        ":CONFIG_EXTRA",
+        ":CONFIG_QUOTED",
+        ":CONFIG_TAINTED",
+        ":CONFIG_INDIRECT",
+        ":CONFIG_PICK_A",
+        ":CONFIG_PICK_B",
+    ],
+    types = {
+        "CONFIG_FOO": "bool",
+        "CONFIG_COUNT": "int",
+        "CONFIG_LABEL": "string",
+        "CONFIG_ADDR": "hex",
+        "CONFIG_MODULES": "bool",
+        "CONFIG_DRIVER_A": "tristate",
+        "CONFIG_DRIVER_B": "bool",
+        "CONFIG_DRIVER_B_RANGE": "int",
+        "CONFIG_EXTRA": "int",
+        "CONFIG_QUOTED": "string",
+        "CONFIG_TAINTED": "string",
+        "CONFIG_INDIRECT": "int",
+        "CONFIG_PICK_A": "bool",
+        "CONFIG_PICK_B": "bool",
+    },
+    unset = {
+        "CONFIG_DRIVER_B": "False",
+        "CONFIG_DRIVER_B_RANGE": "0",
+    },
     visibility = ["//visibility:public"],
 )
 

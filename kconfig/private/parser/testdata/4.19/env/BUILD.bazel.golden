@@ -11,6 +11,7 @@ string_flag(
     visibility = ["//visibility:public"],
 )
 load("@rules_kconfig//kconfig/private:kconfig_autoconf.bzl", "kconfig_autoconf")
+load("@rules_kconfig//kconfig/private:kconfig_config.bzl", "kconfig_config")
 load("@rules_kconfig//kconfig/private:kconfig_savedefconfig.bzl", "kconfig_savedefconfig")
 load("@rules_kconfig//kconfig/private:kconfig_settings_group.bzl", "kconfig_settings_group")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
@@ -50,6 +51,19 @@ cc_library(
     name = "config",
     hdrs = ["config.h"],
     includes = ["."],
+    visibility = ["//visibility:public"],
+)
+
+kconfig_config(
+    name = "dot_config",
+    settings = [
+        ":CONFIG_BOARD",
+        ":CONFIG_FALLBACK",
+    ],
+    types = {
+        "CONFIG_BOARD": "string",
+        "CONFIG_FALLBACK": "string",
+    },
     visibility = ["//visibility:public"],
 )
 

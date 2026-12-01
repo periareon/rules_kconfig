@@ -46,6 +46,7 @@ string_flag(
     visibility = ["//visibility:public"],
 )
 load("@rules_kconfig//kconfig/private:kconfig_autoconf.bzl", "kconfig_autoconf")
+load("@rules_kconfig//kconfig/private:kconfig_config.bzl", "kconfig_config")
 load("@rules_kconfig//kconfig/private:kconfig_savedefconfig.bzl", "kconfig_savedefconfig")
 load("@rules_kconfig//kconfig/private:kconfig_settings_group.bzl", "kconfig_settings_group")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
@@ -91,9 +92,9 @@ kconfig_autoconf(
         "CONFIG_MODULES": "bool",
         "CONFIG_TRISTATE": "tristate",
     },
-    unset = [
-        "CONFIG_DEPENDENT_COUNT",
-    ],
+    unset = {
+        "CONFIG_DEPENDENT_COUNT": "0",
+    },
     visibility = ["//visibility:public"],
 )
 
@@ -109,6 +110,36 @@ cc_library(
     name = "config",
     hdrs = ["config.h"],
     includes = ["."],
+    visibility = ["//visibility:public"],
+)
+
+kconfig_config(
+    name = "dot_config",
+    settings = [
+        ":CONFIG_FOO",
+        ":CONFIG_COUNT",
+        ":CONFIG_LABEL",
+        ":CONFIG_BASE_ADDR",
+        ":CONFIG_NUMERIC_STRING",
+        ":CONFIG_EMPTY",
+        ":CONFIG_DEPENDENT_COUNT",
+        ":CONFIG_MODULES",
+        ":CONFIG_TRISTATE",
+    ],
+    types = {
+        "CONFIG_FOO": "bool",
+        "CONFIG_COUNT": "int",
+        "CONFIG_LABEL": "string",
+        "CONFIG_BASE_ADDR": "hex",
+        "CONFIG_NUMERIC_STRING": "string",
+        "CONFIG_EMPTY": "string",
+        "CONFIG_DEPENDENT_COUNT": "int",
+        "CONFIG_MODULES": "bool",
+        "CONFIG_TRISTATE": "tristate",
+    },
+    unset = {
+        "CONFIG_DEPENDENT_COUNT": "0",
+    },
     visibility = ["//visibility:public"],
 )
 
