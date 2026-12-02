@@ -46,19 +46,26 @@ Linux has two bases because the architecture is the tree's variables
 overrides cannot change; `@linux_arm64` takes its defconfig as `defaults`,
 the other way to a configuration.
 
-## The trees' variables
+## The trees' variables and probes
 
 Linux and U-Boot read variables their Makefiles export: Linux `ARCH`,
 `SRCARCH`, `CC`, `LD`, `KERNELVERSION` and more, U-Boot `CC`, `LD` and
 `UBOOTVERSION`; BusyBox's tree names none.
 Each `kconfig.repo` names its own with `env`, which is how two architectures
 of the kernel come out of one workspace; the overrides layered on a
-repository take them from its manifest. Linux is configured with its
-`scripts/dummy-tools`, the stand-in toolchain the kernel keeps for
-`make CROSS_COMPILE=scripts/dummy-tools/`, so that the compiler probes answer
-the same on every host; they are given as files with `env_labels`, the way a
-downloaded toolchain's compiler would be. U-Boot has none, and the host's
-`gcc` answers for the oracle and the repository alike.
+repository take them from its manifest.
+
+Linux's and U-Boot's trees probe the compiler and linker with `$(shell,...)`
+as they are parsed. The repository rule runs none of those commands: each
+`kconfig.repo` gives their answers with `shell`, by the command as the tree
+expands it (the tables in MODULE.bazel, a hundred and some for the kernel),
+and the oracle runs the same commands in the tree. For the answers to be the
+same on every host, Linux is configured with its `scripts/dummy-tools`, the
+stand-in toolchain the kernel keeps for `make CROSS_COMPILE=scripts/dummy-tools/`,
+and U-Boot, whose tree has none, with `uboot/dummy-gcc`, a stand-in that
+answers as GCC 13.3 does; the tables are what those answer. A probe the
+tables lack fails the repository with the commands to add, in the tables'
+form, which is how they were filled.
 
 The values a toolchain knows without running anything come from the
 toolchain Bazel resolves for the build: `//linux:cc_path` is a

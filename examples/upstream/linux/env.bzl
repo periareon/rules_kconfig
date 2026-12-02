@@ -2,10 +2,10 @@
 
 # Linux configures with `scripts/dummy-tools` standing in for the toolchain
 # (`make CROSS_COMPILE=scripts/dummy-tools/`), which answers every compiler
-# and linker probe the same way on every host, so that the repositories come
-# out the same everywhere. MODULE.bazel repeats this table for the
-# `kconfig.repo` tags, as it cannot load this file, with the tools as labels
-# (`env_labels`) where the oracle, running in the tree, names them by path.
+# and linker probe the same way on every host; the oracle runs in the tree,
+# where the paths resolve. MODULE.bazel repeats this table for the
+# `kconfig.repo` tags, as it cannot load this file, with what the probes
+# answer (`shell`), which the repository rule does not run.
 LINUX_ENV = {
     "BINDGEN": "no-bindgen",
     "CC": "scripts/dummy-tools/gcc",

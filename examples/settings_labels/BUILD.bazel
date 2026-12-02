@@ -1,9 +1,10 @@
 # Demonstrates setting_labels: replacing a shell-tainted Kconfig symbol
 # with a user-provided rule that supplies the value at build time.
 #
-# CONFIG_VERSION uses $(shell,...) in Kconfig and cannot be resolved at
-# repository-rule time.  The setting_labels parameter in MODULE.bazel
-# maps it to //:version_setting, which provides the value via
+# CONFIG_VERSION's default runs $(shell,...) in Kconfig, which the
+# repository rule does not run: MODULE.bazel gives the command's answer
+# with `shell`, and its settings_labels maps the symbol to
+# //:version_setting, which provides the build's value via
 # BuildSettingInfo.
 
 load("@rules_cc//cc:cc_test.bzl", "cc_test")

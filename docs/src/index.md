@@ -96,14 +96,16 @@ common --experimental_repository_ctx_execute_wasm
 
 in `.bazelrc`, the repository rules run the parser as a WebAssembly module
 with `repository_ctx.execute_wasm`. The module cannot touch the filesystem,
-the environment or a shell, so the rules do it on its behalf: they read the
+the environment or a shell, so the rules read on its behalf: they read the
 source tree ahead, every directory's listing and every `Kconfig*` file, and
-hand it to the module, which asks for what that leaves, `$(shell,...)`
-commands, files with other names and the variables a Kconfig names, in a
-further round. Everything read is recorded as an input of the repository,
-environment variables through `repository_ctx.getenv`, so a repository that
-ran no host command is reproducible and Bazel may take it from the repo
-contents cache instead of generating it again. With Bazel 10,
+hand it to the module, which asks for what that leaves, files with other
+names and the variables a Kconfig names, in a further round. The rules run
+nothing either: the tree's `$(shell,...)` commands are answered from `shell`
+(see [The tree's `$(shell,...)` commands](#the-trees-shell-commands)).
+Everything read is recorded as an input of the repository, environment
+variables through `repository_ctx.getenv`, so a repository is reproducible
+and Bazel may take it from the repo contents cache instead of generating it
+again. With Bazel 10,
 `--experimental_repository_ctx_wasm_compilation` compiles the module to JVM
 bytecode, which is several times faster than interpreting it.
 
@@ -271,23 +273,25 @@ kconfig.repo(
 )
 ```
 
-A symbol whose definition runs `$(shell,...)` would take a value from the
-host that generates the repository. Where a `.config` can set the symbol (it
-has a prompt whose condition holds) the repository rule does not bake the
-host's value in: without a defaults file the flag's default is the falsey one
-of its type, and with one the symbol must be set there, or the rule fails
-with an error listing the symbols to add. Where no `.config` can set the
-symbol, as it has no prompt or its dependencies are off (the kernel's
-`CC_IS_GCC` and the compiler probes behind it), it takes the value the
-Kconfig tools calculate, the one `rendered.config` shows; `settings_labels`
-replaces such a symbol with a build-time value.
+A symbol whose definition runs `$(shell,...)` takes its value from what
+`shell` answers for the command (see [The tree's `$(shell,...)`
+commands](#the-trees-shell-commands)), one answer for the repository. Where
+a `.config` can set the symbol (it has a prompt whose condition holds) the
+repository rule does not bake that value in as the flag's default: without a
+defaults file the flag's default is the falsey one of its type, and with one
+the symbol must be set there, or the rule fails with an error listing the
+symbols to add. Where no `.config` can set the symbol, as it has no prompt
+or its dependencies are off (the kernel's `CC_IS_GCC` and the compiler
+probes behind it), it takes the value the Kconfig tools calculate, the one
+`rendered.config` shows; `settings_labels` replaces such a symbol with a
+build-time value.
 
 ## The tree's environment variables
 
-A Kconfig tree may read variables with `$(NAME)` or `option env`, and its
-`$(shell,...)` commands run in an environment. Give the variables the tree
-expects with `env`, per repository, so that several configurations of one
-tree can come out of a workspace:
+A Kconfig tree may read variables with `$(NAME)` or `option env`, and the
+text of its `$(shell,...)` commands is expanded from them. Give the
+variables the tree expects with `env`, per repository, so that several
+configurations of one tree can come out of a workspace:
 
 ```python
 kconfig.repo(
@@ -308,30 +312,37 @@ repository's `kconfig_library` carries them, with the version, for
 `menuconfig`. The [upstream example](../../examples/upstream/) generates
 repositories this way and checks them against the trees' own `conf`.
 
-### Tools from a toolchain's repository
+## The tree's `$(shell,...)` commands
 
-A tree's `$(shell,...)` macros may run a compiler or linker named by a
-variable while the tree is parsed, and what they answer decides which
-symbols are visible and selected. A repository rule runs before any
-toolchain is resolved, so it cannot ask Bazel for the compiler of a
-platform; it can run a binary of a toolchain repository that is already
-downloaded. `env_labels` maps such a file to a variable, and its path is
-the value:
+A tree's Kconfig files may run commands while the tree is parsed: the
+kernel's probe the compiler and linker named by `CC` and `LD`, and what
+they answer decides which symbols are visible and selected. The repository
+rule runs none of them. A repository is a function of what it is given, so
+each command's output is given too, with `shell`, by the command as the
+tree expands it, with `$(srctree)` for the tree's directory:
 
 ```python
 kconfig.repo(
     name = "my_kconfig_arm64",
     kconfig = "@my_tree//:Kconfig",
-    env = {"ARCH": "arm64", "SRCARCH": "arm64"},
-    env_labels = {
-        "@llvm_toolchain_llvm//:bin/clang": "CC",
-        "@llvm_toolchain_llvm//:bin/ld.lld": "LD",
+    env = {"ARCH": "arm64", "SRCARCH": "arm64", "CC": "gcc"},
+    shell = {
+        "$(srctree)/scripts/cc-version.sh gcc": "GCC 130300\n",
+        "{ gcc --version | head -n 1 | grep -q gcc; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
     },
 )
 ```
 
-The binary runs on the host, as a cross compiler does; the paths go into the
-manifest for `kconfig.overrides`.
+A command with no answer is an error that lists the commands as the tree
+expands them, ready to fill in. A command that embeds another's output
+(the kernel's `set -- $(cc-info) && echo $1`) is asked with `n` in that
+place until the other is answered, so a tree with chains of probes takes a
+few rounds of filling in. The answers are what the tree's own build would
+get, so that the configuration is the one it builds; the kernel's
+`scripts/dummy-tools` answer as a toolchain that supports everything. They
+are recorded in the manifest and apply to the `kconfig.overrides` layered
+on the repository. The [upstream example](../../examples/upstream/) answers
+the kernel's and U-Boot's probes this way.
 
 ## Interactive configuration with `menuconfig`
 
@@ -368,8 +379,8 @@ of this run only: a tree variable with another value for this target, or
 one `mconf` itself reads, such as `MENUCONFIG_COLOR`.
 
 `mconf` runs over the library's files in the runfiles: the root's directory
-there is `$(srctree)` and the working directory, as the repository rule runs
-a tree's `$(shell,...)` commands. A tree whose Kconfig files run its own
+there is `$(srctree)` and the working directory, as `conf` has them when a
+tree's `$(shell,...)` commands run. A tree whose Kconfig files run its own
 scripts lists them in the library's `srcs`; a generated repository has
 them already: the repository rule copies the tree's files its Kconfig files
 name through `$(srctree)` (the kernel's `scripts/cc-version.sh`, U-Boot's
@@ -389,9 +400,8 @@ and `bazel run` reports why.
 
 ## Build-time values with `settings_labels`
 
-Some Kconfig symbols derive their default from the build environment
-using `$(shell,...)` macros — for example, a compiler version obtained
-from the active toolchain:
+Some Kconfig symbols derive their default from the toolchain, through
+`$(shell,...)`, for example a compiler version:
 
 ```text
 config CLANG_VERSION
@@ -399,9 +409,10 @@ config CLANG_VERSION
     default $(shell,$(srctree)/scripts/clang-version.sh $(CC))
 ```
 
-These values cannot be resolved at repository-rule time. Use
-`settings_labels` to replace a generated flag with a user-provided rule
-that supplies the value during the build:
+The repository rule gives such a symbol the value `shell` answers for the
+command, one value for the repository, where the build's toolchain may be
+another. Use `settings_labels` to replace the generated flag with a rule of
+your own that supplies the value during the build:
 
 ```python
 kconfig.repo(
@@ -459,8 +470,8 @@ Named in `settings_labels`, these give `CONFIG_CC_VERSION_TEXT` or
 `config.h` and `select()`, which an ordinary `cc_library` or `rust_library`
 then consumes. A symbol other symbols depend on is a different matter: the
 dependencies were resolved when the repository was generated, with the
-variables of `env` and `env_labels`, and a build-time value does not
-re-evaluate them.
+variables of `env` and the answers of `shell`, and a build-time value does
+not re-evaluate them.
 
 Settings provided via `settings_labels`:
 
@@ -484,7 +495,7 @@ external module. If the source repository was itself created with a
 is parsed again as the source repository parsed it, from what its manifest
 records: the variables, the `kconfig_version`, the `write_invisible`, and
 what the tree's `$(shell,...)` commands answered, so that the overrides are
-that configuration with other values, not another host's probes:
+that configuration with other values:
 
 ```python
 kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")

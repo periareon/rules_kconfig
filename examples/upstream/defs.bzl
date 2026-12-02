@@ -14,7 +14,7 @@ transition's configuration.
 load("@bazel_skylib//rules:diff_test.bzl", "diff_test")
 load("@bazel_skylib//rules:run_binary.bzl", "run_binary")
 
-def conf_config(*, name, conf, kconfig, srcs, env, defconfig = None, old_conf = False, **kwargs):
+def conf_config(*, name, conf, kconfig, srcs, env, defconfig = None, old_conf = False, cc = None, **kwargs):
     """The `.config` the tree's `conf` writes, and the same without its heading.
 
     `conf_config.sh` runs `conf`; the files are `<name>.config` and
@@ -38,6 +38,8 @@ def conf_config(*, name, conf, kconfig, srcs, env, defconfig = None, old_conf = 
             to the working directory, as there is no `KCONFIG_CONFIG`. It
             then runs in a scratch directory with `srctree` naming the tree,
             as `make O=` runs it, and the file is moved out.
+        cc: A file to run as `CC`, by its path, over the `env`: a stand-in
+            compiler of this workspace, for a tree that carries none.
         **kwargs: Common attributes for the `run_binary`.
     """
     args = [
@@ -54,9 +56,11 @@ def conf_config(*, name, conf, kconfig, srcs, env, defconfig = None, old_conf = 
         args += ["--defconfig", "$(execpath {})".format(defconfig)]
     if old_conf:
         args.append("--old-conf")
+    if cc:
+        args += ["--cc", "$(execpath {})".format(cc)]
     run_binary(
         name = name,
-        srcs = [conf, kconfig, srcs] + ([defconfig] if defconfig else []),
+        srcs = [conf, kconfig, srcs] + ([defconfig] if defconfig else []) + ([cc] if cc else []),
         outs = [
             name + ".config",
             name + "_body.txt",
@@ -92,7 +96,7 @@ def config_symbols(*, name, src, out, **kwargs):
         **kwargs
     )
 
-def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None, old_conf = False, dot_config = True, **kwargs):
+def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None, old_conf = False, cc = None, dot_config = True, **kwargs):
     """Tests that a generated repository's configuration is the tree's own.
 
     `name` compares the repository's `rendered.config` with the `.config` the
@@ -111,6 +115,7 @@ def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None,
         env: As `conf_config`.
         defconfig: As `conf_config`.
         old_conf: As `conf_config`.
+        cc: As `conf_config`.
         dot_config: Whether to compare `:dot_config` too; not where a
             `settings_labels` setting gives a symbol a value of the build's
             that `conf` did not have.
@@ -118,6 +123,7 @@ def kconfig_conf_test(*, name, repo, conf, kconfig, srcs, env, defconfig = None,
     """
     conf_config(
         name = name + "_conf",
+        cc = cc,
         conf = conf,
         defconfig = defconfig,
         env = env,

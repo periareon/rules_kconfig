@@ -18,12 +18,15 @@ so that an output base or vendor directory can serve another host offline.
 The parser cannot read files, list directories, read the environment or run
 commands, so a repository is generated in rounds: this code reads the
 variables the parser reads of its own accord, the parser answers with
-whatever else it is missing, this code reads or runs it, and calls again.
-Each round reruns the whole generation and asks for everything it can, so
-the rounds are about one per level of `source` nesting (four for U-Boot).
-Only what the parser asked for is read, and everything read is recorded as
-an input of the repository: files through `watch`, environment variables
-through `getenv`. See `kconfig/private/parser/src/lib.rs` for the protocol.
+whatever else it is missing, this code reads it, and calls again. Each round
+reruns the whole generation and asks for everything it can, so the rounds
+are about one per level of `source` nesting (four for U-Boot). Only what the
+parser asked for is read, and everything read is recorded as an input of the
+repository: files through `watch`, environment variables through `getenv`.
+This code runs no command either: the tree's `$(shell,...)` commands are
+answered from the `shell` the repository was given, and one without an
+answer is an error naming it. So a repository is a function of its inputs,
+and reproducible. See `kconfig/private/parser/src/lib.rs` for the protocol.
 """
 
 load(
@@ -326,12 +329,17 @@ def select_backend(repository_ctx):
         "`bazel build @rules_kconfig//kconfig/private/parser:kconfig_tool`, named with {}.".format(TOOL_ENV),
     )
 
-def new_request(repository_ctx, command, kconfig, srctree, env = {}):
+# How a `$(shell,...)` command names the tree's directory in `shell` and in
+# the manifest; the parser expands it to the path the request gives.
+_SRCTREE = "$(srctree)"
+
+def new_request(repository_ctx, command, kconfig, srctree, env = {}, shell = {}):
     """The request of a first round.
 
-    The environment variables the parser reads on its own are read ahead.
-    The files are not: the parser asks for them, a level of `source` nesting
-    a round, and each is recorded as an input as it is read.
+    The environment variables the parser reads on its own are read ahead,
+    and the answers of the tree's `$(shell,...)` commands are given. The
+    files are not: the parser asks for them, a level of `source` nesting a
+    round, and each is recorded as an input as it is read.
 
     Args:
         repository_ctx: The repository rule's context.
@@ -340,6 +348,9 @@ def new_request(repository_ctx, command, kconfig, srctree, env = {}):
         srctree: The path of the source tree.
         env: The variables the Kconfig tree is given, over the repository
             rule's environment (`repository_ctx.getenv`).
+        shell: What the tree's `$(shell,...)` commands answer, by command,
+            with `$(srctree)` for the tree's directory: the `shell` of a
+            `kconfig.repo`, or what a manifest recorded.
 
     Returns:
         dict: The request, to be completed with the command's fields.
@@ -354,7 +365,10 @@ def new_request(repository_ctx, command, kconfig, srctree, env = {}):
         "env": variables,
         "files": {},
         "kconfig": str(kconfig),
-        "shell": {},
+        "shell": {
+            text.replace(_SRCTREE, str(srctree)): {"stdout": stdout}
+            for text, stdout in shell.items()
+        },
         "srctree": str(srctree),
     }
     return request
@@ -369,24 +383,6 @@ def seed_file(repository_ctx, request, path):
     """
     request["files"][str(path)] = _stat(repository_ctx, str(path))
 
-def host_independent(request, replayed = {}):
-    """Whether a finished request took nothing from the host but its files.
-
-    Files and environment variables are recorded inputs, so a repository that
-    ran no `$(shell,...)` command is a function of its inputs, which lets it
-    be shared through the repo contents cache
-    (`repository_ctx.repo_metadata(reproducible = True)`).
-
-    Args:
-        request: The request `run_parser` finished with.
-        replayed: The `$(shell,...)` answers the request was given from a
-            manifest, which are a file's, not the host's.
-
-    Returns:
-        bool: Whether the repository is reproducible.
-    """
-    return not [command for command in request["shell"] if command not in replayed]
-
 def _stat(repository_ctx, path):
     """What the parser asks of a file: whether it exists, and its content, recorded as an input."""
     target = repository_ctx.path(path)
@@ -398,24 +394,24 @@ def _stat(repository_ctx, path):
         return {"content": None, "exists": True, "is_dir": True}
     return {"content": repository_ctx.read(target), "exists": True, "is_dir": False}
 
-def _shell(repository_ctx, command, srctree, env):
-    """Run a `$(shell,...)` command as `conf` would, in the tree's variables."""
-    if _is_windows(repository_ctx):
-        argv = ["cmd.exe", "/c", command]
-    else:
-        argv = ["/bin/sh", "-c", command]
-    result = repository_ctx.execute(
-        argv,
-        timeout = _TIMEOUT,
-        environment = dict(env, srctree = str(srctree)),
-        quiet = True,
-        working_directory = str(srctree),
-    )
-    return {
-        "return_code": result.return_code,
-        "stderr": result.stderr,
-        "stdout": result.stdout,
-    }
+def _unanswered_shell(commands, srctree):
+    """The error for `$(shell,...)` commands the repository has no answer for."""
+    lines = [
+        "        {}: \"\",".format(json.encode(command.replace(str(srctree), _SRCTREE)))
+        for command in commands
+    ]
+    return """\
+The Kconfig tree runs `$(shell,...)` commands, which the repository rule does \
+not run: the output of each is given by `shell` of its `kconfig.repo`, as the \
+tree's own build would get it. These have none:
+
+    shell = {{
+{}
+    }},
+
+`$(srctree)` stands for the tree's directory. A command whose text has \
+another's output in it is asked with `n` in its place until that one is \
+answered.""".format("\n".join(lines))
 
 def _call_wasm(repository_ctx, module, payload):
     """One round with the module."""
@@ -461,8 +457,7 @@ def run_parser(repository_ctx, backend, request, env = {}):
         request: From `new_request`, completed for its command.
         env: The variables the Kconfig tree is given, as `new_request` had
             them: a variable the parser asks for is answered from these before
-            the repository rule's environment, and `$(shell,...)` commands run
-            with them set.
+            the repository rule's environment.
 
     Returns:
         dict: The parser's `ok` response: `files` maps repository paths to
@@ -499,10 +494,16 @@ def run_parser(repository_ctx, backend, request, env = {}):
 
         for path in response.get("files", []):
             request["files"][path] = _stat(repository_ctx, path)
-        for command in response.get("shell", []):
-            request["shell"][command] = _shell(repository_ctx, command, srctree, env)
         for name in response.get("env", []):
             request["env"][name] = env[name] if name in env else repository_ctx.getenv(name)
+
+        # A `$(shell,...)` command the request has no answer for: nothing is
+        # run, so there is none to give. While files are missing the parser
+        # asks again, and may find more; once nothing else is, these are what
+        # the repository lacks.
+        commands = response.get("shell", [])
+        if commands and not response.get("files") and not response.get("env"):
+            fail(_unanswered_shell(commands, srctree))
 
     fail("The kconfig parser did not finish within {} rounds".format(_MAX_ROUNDS))
 
