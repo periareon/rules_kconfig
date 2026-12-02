@@ -80,7 +80,7 @@ _KERNELS = {
             "kconfig/zconf.y": "c8681edf42e4b600ddb3fd98431a776cdd5a49bd2c455d4e0ee7b82c03704be0",
         },
         patch = Label("//kconfig/private/parser/kernel:host_4.19.patch"),
-        build_file = Label("//kconfig/private/parser/kernel:BUILD.linux_kconfig_legacy.bazel"),
+        build_file = Label("//kconfig/private/parser/kernel:BUILD.linux_kconfig_4.19.bazel"),
     ),
     "6.12": struct(
         tag = "v6.12",
@@ -106,7 +106,7 @@ _KERNELS = {
             "kconfig/util.c": "8b9f8fe2c2abe57462c9bff27da9a50faaa6be1fea2d7eed59f5a7f989bcb38e",
         },
         patch = Label("//kconfig/private/parser/kernel:host_6.12.patch"),
-        build_file = Label("//kconfig/private/parser/kernel:BUILD.linux_kconfig.bazel"),
+        build_file = Label("//kconfig/private/parser/kernel:BUILD.linux_kconfig_6.12.bazel"),
     ),
 }
 
@@ -144,14 +144,11 @@ def _kernel_kconfig_repository_impl(repository_ctx):
             output = "menuconfig/" + output,
             sha256 = sha256,
         )
-    major, minor = version.split(".")
     repository_ctx.template(
         "BUILD.bazel",
         kernel.build_file,
         substitutions = {
             "{id}": version_id(version),
-            "{major}": major,
-            "{minor}": minor,
             "{tag}": kernel.tag,
             "{version}": version,
         },

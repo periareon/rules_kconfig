@@ -56,6 +56,14 @@ build:strict --config=rustfmt
 # Enable all linters and formatters
 test --config=strict
 
+# The C, C++ and Rust of this repository compile without a warning, and a
+# build holds them to it; the kernel's parser and the externals are not held.
+# clang-cl, which a Windows build uses, is not either: it cannot be tried here.
+build:linux --per_file_copt=^//(kconfig|tools)/@-Wall,-Wextra,-Werror
+build:macos --per_file_copt=^//(kconfig|tools)/@-Wall,-Wextra,-Werror
+build --@rules_rust//rust/settings:per_crate_rustc_flag=//kconfig/@-Dwarnings
+build --@rules_rust//rust/settings:per_crate_rustc_flag=//tools/@-Dwarnings
+
 # Build for the WebAssembly module's platform with the wasi-sdk toolchain of
 # tools/wasi_sdk, e.g. `bazel build --config=wasm32 @kernel_kconfig//:kconfig`.
 build:wasm32 --platforms=//tools/wasi_sdk:wasm32-wasip1
