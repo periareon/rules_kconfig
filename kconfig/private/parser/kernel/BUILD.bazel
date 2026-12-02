@@ -9,8 +9,8 @@ load("//kconfig/private:versions.bzl", "PARSER_VERSIONS", "version_id")
 
 # What `kernel_kconfig_repository` writes into the fetched sources.
 exports_files([
-    "BUILD.linux_kconfig.bazel",
-    "BUILD.linux_kconfig_legacy.bazel",
+    "BUILD.linux_kconfig_4.19.bazel",
+    "BUILD.linux_kconfig_6.12.bazel",
     "host_4.19.patch",
     "host_6.12.patch",
 ])

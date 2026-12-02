@@ -36,11 +36,18 @@ def kconfig_shim(version):
     """
     id = version_id(version)
     name = "shim_" + id
+    major, minor = version.split(".")
     cc_library(
         name = name,
         srcs = ["shim.c"],
         hdrs = ["shim.h"],
         copts = _prefix_copts(id),
+        # The release, for the version-dependent code and
+        # `kconfig_shim_kernel_version`.
+        local_defines = [
+            "RULES_KCONFIG_KERNEL_MAJOR=" + major,
+            "RULES_KCONFIG_KERNEL_MINOR=" + minor,
+        ],
         deps = [
             "//kconfig/private/parser/kernel:host",
             "//kconfig/private/parser/kernel:prefix_" + id,

@@ -13,8 +13,8 @@
  * `kconfig_host_fail` rather than ending the process.
  *
  * The values are the kernel's at the release the parser was built from
- * (RULES_KCONFIG_KERNEL_MAJOR and _MINOR, from the BUILD file of the
- * `kernel_kconfig_<version>` repository); nothing here decides a value. The
+ * (RULES_KCONFIG_KERNEL_MAJOR and _MINOR, which `kconfig_shim` of parser.bzl
+ * defines); nothing here decides a value. The
  * internals the shim reads changed between the releases: before 5.x a menu
  * node knows its `struct file` and a symbol's nodes are its P_SYMBOL
  * properties; later a node has a `filename` and a symbol a list of menus. */
@@ -36,10 +36,17 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#include "expr.h"
 #include "host.h"
+
+/* The kernel's headers, which this file's warnings (see .bazelrc) do not
+ * hold to: an inline function of 4.19's lkc.h has a parameter it does not
+ * use. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#include "expr.h"
 #include "list.h"
 #include "lkc.h"
+#pragma GCC diagnostic pop
 
 #if RULES_KCONFIG_KERNEL_MAJOR < 5
 #define KCONFIG_LEGACY_MENUS 1
