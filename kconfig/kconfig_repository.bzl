@@ -33,8 +33,7 @@ def _generate_with_parser(repository_ctx, backend, kconfig, repo_name):
         path = repository_ctx.path(label)
         repository_ctx.watch(path)
         env[name] = str(path)
-    seeded = new_request(repository_ctx, "repository", kconfig, kconfig.dirname, env = env)
-    request = seeded.request
+    request = new_request(repository_ctx, "repository", kconfig, kconfig.dirname, env = env)
     request["repo_name"] = repo_name
     request["kconfig_version"] = repository_ctx.attr.kconfig_version
     request["parser_version"] = parser_version(repository_ctx.attr.kconfig_version, repository_ctx.name)
@@ -51,13 +50,12 @@ def _generate_with_parser(repository_ctx, backend, kconfig, repo_name):
         defaults = repository_ctx.path(repository_ctx.attr.defaults)
         request["defaults"] = str(defaults)
         request["config_ws_path"] = _config_ws_path(repository_ctx.attr.defaults)
-        seed_file(repository_ctx, seeded, defaults)
-    response = run_parser(repository_ctx, backend, seeded, env = env)
+        seed_file(repository_ctx, request, defaults)
+    response = run_parser(repository_ctx, backend, request, env = env)
     write_files(repository_ctx, response["files"])
     return struct(
         manifest = response["manifest"],
         reproducible = host_independent(request),
-        tree_watched = seeded.tree_watched,
     )
 
 # What a Kconfig file or a script of the tree runs or reads, by the forms the
@@ -80,7 +78,7 @@ def _words_after(text, marker):
         words.append(part[:end])
     return words
 
-def _tree_files(repository_ctx, manifest, kconfig_dir, watch):
+def _tree_files(repository_ctx, manifest, kconfig_dir):
     """The tree's files its Kconfig files run or read, and what those run.
 
     Read from the files, not from anything run: a `$(srctree)/path` in a
@@ -93,15 +91,13 @@ def _tree_files(repository_ctx, manifest, kconfig_dir, watch):
         repository_ctx: The repository rule's context.
         manifest: The parser's manifest, with `files`.
         kconfig_dir: The directory of the root Kconfig, `$(srctree)`.
-        watch: That of the reads: `"no"` where the tree is recorded as one
-            input already.
 
     Returns:
         list[str]: Tree-relative paths, sorted.
     """
     queue = []
     for f in manifest["files"]:
-        text = repository_ctx.read(kconfig_dir.get_child(f), watch = watch)
+        text = repository_ctx.read(kconfig_dir.get_child(f))
         for marker in _TREE_REFERENCES:
             queue.extend(_words_after(text, marker))
     found = {}
@@ -115,7 +111,7 @@ def _tree_files(repository_ctx, manifest, kconfig_dir, watch):
         if not path.exists or path.is_dir:
             continue
         found[rel] = True
-        text = repository_ctx.read(path, watch = watch)
+        text = repository_ctx.read(path)
         directory = rel.rsplit("/", 1)[0] if "/" in rel else ""
         for word in _words_after(text, _SIBLING_REFERENCE):
             queue.append(directory + "/" + word if directory else word)
@@ -130,13 +126,11 @@ def _kconfig_repository_impl(repository_ctx):
     generated = _generate_with_parser(repository_ctx, select_backend(repository_ctx), kconfig, repo_name)
 
     kconfig_dir = kconfig.dirname
-    watch = "no" if generated.tree_watched else "auto"
     for f in generated.manifest["files"]:
         src = kconfig_dir.get_child(f)
-        if watch != "no":
-            repository_ctx.watch(src)
+        repository_ctx.watch(src)
         repository_ctx.symlink(src, "kconfig_srcs/" + f)
-    for f in _tree_files(repository_ctx, generated.manifest, kconfig_dir, watch):
+    for f in _tree_files(repository_ctx, generated.manifest, kconfig_dir):
         if f not in generated.manifest["files"]:
             repository_ctx.symlink(kconfig_dir.get_child(f), "kconfig_srcs/" + f)
 

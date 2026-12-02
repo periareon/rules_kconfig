@@ -3,11 +3,9 @@
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 
 # What `conf` writes before the symbols, but for the line naming the tree.
-_HEADER = """\
-#
-# Automatically generated file; DO NOT EDIT.
-#
-"""
+# Spelled with `\n`: a checkout with CRLF line endings puts a `\r` in a
+# multi-line literal, and the file is LF whatever the checkout.
+_HEADER = "#\n# Automatically generated file; DO NOT EDIT.\n#\n"
 
 def _escape(value):
     """A string's text between the quotes, as `conf` writes it."""
