@@ -230,14 +230,16 @@ offline.</p>
 </code></pre>
 <p>in <code>.bazelrc</code>, the repository rules run the parser as a WebAssembly module
 with <code>repository_ctx.execute_wasm</code>. The module cannot touch the filesystem,
-the environment or a shell, so the rules do it on its behalf: they read the
+the environment or a shell, so the rules read on its behalf: they read the
 source tree ahead, every directory's listing and every <code>Kconfig*</code> file, and
-hand it to the module, which asks for what that leaves, <code>$(shell,...)</code>
-commands, files with other names and the variables a Kconfig names, in a
-further round. Everything read is recorded as an input of the repository,
-environment variables through <code>repository_ctx.getenv</code>, so a repository that
-ran no host command is reproducible and Bazel may take it from the repo
-contents cache instead of generating it again. With Bazel 10,
+hand it to the module, which asks for what that leaves, files with other
+names and the variables a Kconfig names, in a further round. The rules run
+nothing either: the tree's <code>$(shell,...)</code> commands are answered from <code>shell</code>
+(see <a href="#the-trees-shell-commands">The tree's <code>$(shell,...)</code> commands</a>).
+Everything read is recorded as an input of the repository, environment
+variables through <code>repository_ctx.getenv</code>, so a repository is reproducible
+and Bazel may take it from the repo contents cache instead of generating it
+again. With Bazel 10,
 <code>--experimental_repository_ctx_wasm_compilation</code> compiles the module to JVM
 bytecode, which is several times faster than interpreting it.</p>
 <h3 id="native"><a class="header" href="#native">Native</a></h3>
@@ -364,21 +366,23 @@ simply skipped.</p>
     defaults = "//:.config",
 )
 </code></pre>
-<p>A symbol whose definition runs <code>$(shell,...)</code> would take a value from the
-host that generates the repository. Where a <code>.config</code> can set the symbol (it
-has a prompt whose condition holds) the repository rule does not bake the
-host's value in: without a defaults file the flag's default is the falsey one
-of its type, and with one the symbol must be set there, or the rule fails
-with an error listing the symbols to add. Where no <code>.config</code> can set the
-symbol, as it has no prompt or its dependencies are off (the kernel's
-<code>CC_IS_GCC</code> and the compiler probes behind it), it takes the value the
-Kconfig tools calculate, the one <code>rendered.config</code> shows; <code>settings_labels</code>
-replaces such a symbol with a build-time value.</p>
+<p>A symbol whose definition runs <code>$(shell,...)</code> takes its value from what
+<code>shell</code> answers for the command (see <a href="#the-trees-shell-commands">The tree's <code>$(shell,...)</code>
+commands</a>), one answer for the repository. Where
+a <code>.config</code> can set the symbol (it has a prompt whose condition holds) the
+repository rule does not bake that value in as the flag's default: without a
+defaults file the flag's default is the falsey one of its type, and with one
+the symbol must be set there, or the rule fails with an error listing the
+symbols to add. Where no <code>.config</code> can set the symbol, as it has no prompt
+or its dependencies are off (the kernel's <code>CC_IS_GCC</code> and the compiler
+probes behind it), it takes the value the Kconfig tools calculate, the one
+<code>rendered.config</code> shows; <code>settings_labels</code> replaces such a symbol with a
+build-time value.</p>
 <h2 id="the-trees-environment-variables"><a class="header" href="#the-trees-environment-variables">The tree's environment variables</a></h2>
-<p>A Kconfig tree may read variables with <code>$(NAME)</code> or <code>option env</code>, and its
-<code>$(shell,...)</code> commands run in an environment. Give the variables the tree
-expects with <code>env</code>, per repository, so that several configurations of one
-tree can come out of a workspace:</p>
+<p>A Kconfig tree may read variables with <code>$(NAME)</code> or <code>option env</code>, and the
+text of its <code>$(shell,...)</code> commands is expanded from them. Give the
+variables the tree expects with <code>env</code>, per repository, so that several
+configurations of one tree can come out of a workspace:</p>
 <pre><code class="language-python">kconfig.repo(
     name = "my_kconfig_arm64",
     kconfig = "@my_tree//:Kconfig",
@@ -395,26 +399,33 @@ apply to <code>kconfig.overrides</code> layered on the repository, and the gener
 repository's <code>kconfig_library</code> carries them, with the version, for
 <code>menuconfig</code>. The <a href="../../examples/upstream/">upstream example</a> generates
 repositories this way and checks them against the trees' own <code>conf</code>.</p>
-<h3 id="tools-from-a-toolchains-repository"><a class="header" href="#tools-from-a-toolchains-repository">Tools from a toolchain's repository</a></h3>
-<p>A tree's <code>$(shell,...)</code> macros may run a compiler or linker named by a
-variable while the tree is parsed, and what they answer decides which
-symbols are visible and selected. A repository rule runs before any
-toolchain is resolved, so it cannot ask Bazel for the compiler of a
-platform; it can run a binary of a toolchain repository that is already
-downloaded. <code>env_labels</code> maps such a file to a variable, and its path is
-the value:</p>
+<h2 id="the-trees-shell-commands"><a class="header" href="#the-trees-shell-commands">The tree's <code>$(shell,...)</code> commands</a></h2>
+<p>A tree's Kconfig files may run commands while the tree is parsed: the
+kernel's probe the compiler and linker named by <code>CC</code> and <code>LD</code>, and what
+they answer decides which symbols are visible and selected. The repository
+rule runs none of them. A repository is a function of what it is given, so
+each command's output is given too, with <code>shell</code>, by the command as the
+tree expands it, with <code>$(srctree)</code> for the tree's directory:</p>
 <pre><code class="language-python">kconfig.repo(
     name = "my_kconfig_arm64",
     kconfig = "@my_tree//:Kconfig",
-    env = {"ARCH": "arm64", "SRCARCH": "arm64"},
-    env_labels = {
-        "@llvm_toolchain_llvm//:bin/clang": "CC",
-        "@llvm_toolchain_llvm//:bin/ld.lld": "LD",
+    env = {"ARCH": "arm64", "SRCARCH": "arm64", "CC": "gcc"},
+    shell = {
+        "$(srctree)/scripts/cc-version.sh gcc": "GCC 130300\n",
+        "{ gcc --version | head -n 1 | grep -q gcc; } &gt;/dev/null 2&gt;&amp;1 &amp;&amp; echo \"y\" || echo \"n\"": "y\n",
     },
 )
 </code></pre>
-<p>The binary runs on the host, as a cross compiler does; the paths go into the
-manifest for <code>kconfig.overrides</code>.</p>
+<p>A command with no answer is an error that lists the commands as the tree
+expands them, ready to fill in. A command that embeds another's output
+(the kernel's <code>set -- $(cc-info) &amp;&amp; echo $1</code>) is asked with <code>n</code> in that
+place until the other is answered, so a tree with chains of probes takes a
+few rounds of filling in. The answers are what the tree's own build would
+get, so that the configuration is the one it builds; the kernel's
+<code>scripts/dummy-tools</code> answer as a toolchain that supports everything. They
+are recorded in the manifest and apply to the <code>kconfig.overrides</code> layered
+on the repository. The <a href="../../examples/upstream/">upstream example</a> answers
+the kernel's and U-Boot's probes this way.</p>
 <h2 id="interactive-configuration-with-menuconfig"><a class="header" href="#interactive-configuration-with-menuconfig">Interactive configuration with <code>menuconfig</code></a></h2>
 <p>The <code>menuconfig</code> rule runs <code>mconf</code>, the <code>make menuconfig</code> terminal UI of
 the kernel's <code>scripts/kconfig</code>, built from the parser version that serves
@@ -442,8 +453,8 @@ given them. The target's own <code>env</code> is set over the library's, for a v
 of this run only: a tree variable with another value for this target, or
 one <code>mconf</code> itself reads, such as <code>MENUCONFIG_COLOR</code>.</p>
 <p><code>mconf</code> runs over the library's files in the runfiles: the root's directory
-there is <code>$(srctree)</code> and the working directory, as the repository rule runs
-a tree's <code>$(shell,...)</code> commands. A tree whose Kconfig files run its own
+there is <code>$(srctree)</code> and the working directory, as <code>conf</code> has them when a
+tree's <code>$(shell,...)</code> commands run. A tree whose Kconfig files run its own
 scripts lists them in the library's <code>srcs</code>; a generated repository has
 them already: the repository rule copies the tree's files its Kconfig files
 name through <code>$(srctree)</code> (the kernel's <code>scripts/cc-version.sh</code>, U-Boot's
@@ -459,16 +470,16 @@ save is under the new configuration, as the repository reads the file.</p>
 macOS. On Windows the target is incompatible: <code>bazel build //...</code> skips it,
 and <code>bazel run</code> reports why.</p>
 <h2 id="build-time-values-with-settings_labels"><a class="header" href="#build-time-values-with-settings_labels">Build-time values with <code>settings_labels</code></a></h2>
-<p>Some Kconfig symbols derive their default from the build environment
-using <code>$(shell,...)</code> macros — for example, a compiler version obtained
-from the active toolchain:</p>
+<p>Some Kconfig symbols derive their default from the toolchain, through
+<code>$(shell,...)</code>, for example a compiler version:</p>
 <pre><code class="language-text">config CLANG_VERSION
     int
     default $(shell,$(srctree)/scripts/clang-version.sh $(CC))
 </code></pre>
-<p>These values cannot be resolved at repository-rule time. Use
-<code>settings_labels</code> to replace a generated flag with a user-provided rule
-that supplies the value during the build:</p>
+<p>The repository rule gives such a symbol the value <code>shell</code> answers for the
+command, one value for the repository, where the build's toolchain may be
+another. Use <code>settings_labels</code> to replace the generated flag with a rule of
+your own that supplies the value during the build:</p>
 <pre><code class="language-python">kconfig.repo(
     name = "my_kconfig",
     kconfig = "//:Kconfig",
@@ -517,8 +528,8 @@ make_variable_setting(
 <code>config.h</code> and <code>select()</code>, which an ordinary <code>cc_library</code> or <code>rust_library</code>
 then consumes. A symbol other symbols depend on is a different matter: the
 dependencies were resolved when the repository was generated, with the
-variables of <code>env</code> and <code>env_labels</code>, and a build-time value does not
-re-evaluate them.</p>
+variables of <code>env</code> and the answers of <code>shell</code>, and a build-time value does
+not re-evaluate them.</p>
 <p>Settings provided via <code>settings_labels</code>:</p>
 <ul>
 <li>appear in the generated <code>config.h</code> with the correct value,</li>
@@ -538,7 +549,7 @@ external module. If the source repository was itself created with a
 is parsed again as the source repository parsed it, from what its manifest
 records: the variables, the <code>kconfig_version</code>, the <code>write_invisible</code>, and
 what the tree's <code>$(shell,...)</code> commands answered, so that the overrides are
-that configuration with other values, not another host's probes:</p>
+that configuration with other values:</p>
 <pre><code class="language-python">kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")
 kconfig.overrides(
     name = "my_board_config",
