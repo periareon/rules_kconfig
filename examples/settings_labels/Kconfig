@@ -1,4 +1,4 @@
-# Kconfig demonstrating setting_labels for shell-tainted symbols.
+# Kconfig demonstrating setting_labels for a default a command gives.
 
 mainmenu "Setting Labels example"
 
@@ -13,5 +13,5 @@ config VERSION
 	default $(shell,echo 99)
 	help
 	  Version derived from the build environment.
-	  The $(shell,...) default cannot be resolved at repository-rule
-	  time; use setting_labels to supply the value from a custom rule.
+	  No $(shell,...) command is run at repository-rule time; use
+	  setting_labels to supply the value from a custom rule.

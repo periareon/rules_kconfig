@@ -8,6 +8,12 @@ _BOOL_FLAGS = [
     Label("//:CONFIG_PICK_B"),
 ]
 
+# The bool symbols that are no flags: a build setting given for the symbol,
+# or a value selected from such settings. Their values are `y` and `n`.
+_BOOL_SETTINGS = [
+
+]
+
 _TRISTATE_FLAGS = [
     Label("//:CONFIG_DRIVER_A"),
 ]
@@ -37,9 +43,8 @@ _DEFAULTS = {
 def kconfig_config_settings(*, name, options = {}, visibility = None):
     """Generate config_setting targets for kconfig flags.
 
-    Bool flags produce two config_settings: ``{name}.{CONFIG_*}_Y``
-    (matching ``"true"``) and ``{name}.{CONFIG_*}_N`` (matching
-    ``"false"``).  Tristate flags produce three config_settings:
+    Bool symbols produce two config_settings: ``{name}.{CONFIG_*}_Y``
+    and ``{name}.{CONFIG_*}_N``.  Tristate flags produce three config_settings:
     ``{name}.{CONFIG_*}_Y`` (matching ``"y"``),
     ``{name}.{CONFIG_*}_M`` (matching ``"m"``), and
     ``{name}.{CONFIG_*}_N`` (matching ``"n"``).
@@ -65,6 +70,18 @@ def kconfig_config_settings(*, name, options = {}, visibility = None):
         native.config_setting(
             name = name + "." + flag.name + "_N",
             flag_values = {flag: "false"},
+            visibility = visibility,
+        )
+
+    for flag in _BOOL_SETTINGS:
+        native.config_setting(
+            name = name + "." + flag.name + "_Y",
+            flag_values = {flag: "y"},
+            visibility = visibility,
+        )
+        native.config_setting(
+            name = name + "." + flag.name + "_N",
+            flag_values = {flag: "n"},
             visibility = visibility,
         )
 

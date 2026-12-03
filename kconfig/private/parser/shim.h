@@ -12,8 +12,8 @@ struct menu;
 
 /* -- Provided by Rust --------------------------------------------------------
  *
- * The host of the round protocol: files, directories, the environment and
- * the shell as Starlark has provided them so far. What is not known yet is
+ * The host of the round protocol: files, directories and the environment
+ * as Starlark has provided them so far. What is not known yet is
  * answered with a placeholder and recorded. Strings returned are `malloc`ed
  * for the caller to `free`. */
 
@@ -24,8 +24,6 @@ int kconfig_rust_isdir(const char* path);
 int kconfig_rust_exists(const char* path);
 /* The variable's value, or NULL when unset or unknown. */
 char* kconfig_rust_getenv(const char* name);
-/* The output of a `$(shell,...)` command as the parser should read it. */
-char* kconfig_rust_shell(const char* command, size_t* len);
 
 /* -- The parsers ------------------------------------------------------------
  *
@@ -84,6 +82,19 @@ struct kconfig_shim {
     const char* (*symbol_user_str)(struct symbol* sym);
     /* The menu nodes defining the symbol; `free` the array. */
     struct menu** (*symbol_nodes)(struct symbol* sym, size_t* count);
+    /* How the symbol's definition uses `$(shell,...)`, which the parser
+     * does not run: bit 1 when a default's value comes from a command, bit
+     * 2 when a condition (`depends on`, `if`) does. Either way the symbol
+     * is for `symbol_set_default` to decide; a condition then holds. */
+    int (*symbol_shell_use)(struct symbol* sym);
+    /* Replace the symbol's defaults with `value`, under its dependencies:
+     * `y`, `m` or `n` for a bool or tristate, the text otherwise. */
+    void (*symbol_set_default)(struct symbol* sym, const char* value);
+    /* Remember the symbol's defaults as they are, for `restore_defaults`
+     * to put back after `symbol_set_default` was tried on it. */
+    void (*symbol_save_defaults)(struct symbol* sym);
+    /* Put back the defaults of every symbol saved, and forget them. */
+    void (*restore_defaults)(void);
 
     const char* (*menu_filename)(struct menu* menu);
     int (*menu_lineno)(struct menu* menu);

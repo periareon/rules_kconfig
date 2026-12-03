@@ -1,0 +1,36 @@
+# Kconfig demonstrating settings_values: a tree that probes its compiler
+# with $(shell,...), as a symbol's default and in a symbol's condition.
+
+mainmenu "Settings Values example"
+
+success = $(shell,{ $(1); } >/dev/null 2>&1 && echo "y" || echo "n")
+cc-option = $(success,$(CC) -Werror $(1) -c -x c /dev/null -o /dev/null)
+
+config GCC_VERSION
+	int
+	default $(shell,$(CC) -dumpversion | cut -d. -f1)
+	help
+	  The compiler's major version: the default is a command's output.
+
+config CC_HAS_LTO
+	def_bool $(cc-option,-flto)
+	help
+	  Whether the compiler takes -flto: the default is a probe's result.
+
+config LTO
+	bool "Link-time optimization"
+	depends on $(cc-option,-flto)
+	default y
+	help
+	  Offered where the compiler takes -flto: the probe is a condition.
+
+config NEW_INLINING
+	def_bool GCC_VERSION >= 12
+	help
+	  Calculated from GCC_VERSION, and so from the value given for it.
+
+config PAGE_SHIFT
+	int
+	default 12
+	help
+	  Runs no command and has no prompt; given a value all the same.

@@ -1,0 +1,58 @@
+# Demonstrates Kconfig symbols that follow the toolchains of the build.
+#
+# CONFIG_CC_IS_GCC and CONFIG_RUSTC_IS_NIGHTLY are the two targets below,
+# named in `settings_labels` of MODULE.bazel. The repository has the symbols
+# calculated from them as `select()`s: CONFIG_HAVE_GCC_PLUGINS and
+# CONFIG_INLINE_LIMIT follow the C compiler, CONFIG_RUST_UNSTABLE follows
+# rustc and CONFIG_FAST_PATH follows both. The tests ask their own compiler
+# what it is and check that config.h, .config and a `select()` agree.
+
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_kconfig//kconfig:make_variable_setting.bzl", "make_variable_setting")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load(":defs.bzl", "rustc_is_nightly")
+
+# The C++ toolchain names its compiler in the `C_COMPILER` Make variable.
+make_variable_setting(
+    name = "cc_is_gcc",
+    equals = "gcc",
+    expression = "$(C_COMPILER)",
+    toolchains = ["@rules_cc//cc:current_cc_toolchain"],
+    type = "bool",
+    visibility = ["//visibility:public"],
+)
+
+# The Rust toolchain has its channel as a field, read by a rule of this
+# example.
+rustc_is_nightly(
+    name = "rustc_is_nightly",
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "test_cc",
+    srcs = ["test_cc.c"],
+    # A symbol that follows the C compiler, selected on like a flag.
+    local_defines = select({
+        "@toolchain_settings_kconfig//settings:kconfig.CONFIG_HAVE_GCC_PLUGINS_N": [],
+        "@toolchain_settings_kconfig//settings:kconfig.CONFIG_HAVE_GCC_PLUGINS_Y": ["SELECTED_GCC_PLUGINS=1"],
+    }),
+    deps = ["@toolchain_settings_kconfig//:config"],
+)
+
+rust_test(
+    name = "test_rust",
+    srcs = ["test_rust.rs"],
+    # A symbol that follows rustc turns on a crate feature, which the test
+    # needs a nightly to compile with.
+    crate_features = select({
+        "@toolchain_settings_kconfig//settings:kconfig.CONFIG_RUST_UNSTABLE_N": [],
+        "@toolchain_settings_kconfig//settings:kconfig.CONFIG_RUST_UNSTABLE_Y": ["unstable"],
+    }),
+    data = ["@toolchain_settings_kconfig//:dot_config"],
+    edition = "2024",
+    rustc_env = {
+        "DOT_CONFIG": "$(rlocationpath @toolchain_settings_kconfig//:dot_config)",
+    },
+    deps = ["@rules_rust//rust/runfiles"],
+)

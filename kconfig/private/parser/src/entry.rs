@@ -53,6 +53,7 @@ fn generate(request: &Request) -> Result<Value, String> {
     let srctree = paths::internal(required(&request.srctree, "srctree")?);
     let kconfig = paths::internal(required(&request.kconfig, "kconfig")?);
     let settings_labels = request.settings_labels();
+    let settings_values = request.settings_values();
     // The parser of the kernel release Starlark resolved `kconfig_version`
     // to; the newest linked in when the request names none.
     ffi::select(optional(&request.parser_version))?;
@@ -72,6 +73,7 @@ fn generate(request: &Request) -> Result<Value, String> {
                 settings_options: request.settings_options.as_ref(),
                 write_invisible: request.write_invisible,
                 env: &kconfig_env,
+                settings_values: &settings_values,
                 kconfig_version: optional(&request.kconfig_version).unwrap_or(&parser_version),
                 parser_version: &parser_version,
             })?;
@@ -89,6 +91,12 @@ fn generate(request: &Request) -> Result<Value, String> {
         }
         b"overrides" => {
             let base_config = optional(&request.base_config).map(paths::internal);
+            let ignored_settings = request
+                .ignored_settings
+                .iter()
+                .flatten()
+                .map(|name| name.to_vec())
+                .collect();
             let outputs = overrides::generate(&overrides::Request {
                 kconfig: &kconfig,
                 srctree: &srctree,
@@ -97,7 +105,9 @@ fn generate(request: &Request) -> Result<Value, String> {
                 config_ws_path: optional(&request.config_ws_path),
                 base_config: base_config.as_deref(),
                 settings_labels: &settings_labels,
+                settings_values: &settings_values,
                 write_invisible: request.write_invisible,
+                ignored_settings: &ignored_settings,
             })?;
             Ok(ok(
                 vec![

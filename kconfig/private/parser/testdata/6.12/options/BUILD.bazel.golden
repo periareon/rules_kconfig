@@ -52,12 +52,12 @@ string_flag(
 )
 string_flag(
     name = "CONFIG_TAINTED",
-    build_setting_default = "",
+    build_setting_default = "from-shell",
     visibility = ["//visibility:public"],
 )
 int_flag(
     name = "CONFIG_INDIRECT",
-    build_setting_default = 0,
+    build_setting_default = 7,
     visibility = ["//visibility:public"],
 )
 bool_flag(
@@ -224,8 +224,8 @@ kconfig_savedefconfig(
         "CONFIG_DRIVER_B_RANGE": "0",
         "CONFIG_EXTRA": "7",
         "CONFIG_QUOTED": "with \"quotes\" and \\ backslash",
-        "CONFIG_TAINTED": "",
-        "CONFIG_INDIRECT": "0",
+        "CONFIG_TAINTED": "from-shell",
+        "CONFIG_INDIRECT": "7",
         "CONFIG_PICK_A": "True",
         "CONFIG_PICK_B": "False",
     },

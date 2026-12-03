@@ -1,0 +1,21 @@
+# Demonstrates settings_values: giving Kconfig symbols their values where
+# the tree would run $(shell,...) commands, which the repository rule does
+# not run, and giving any other symbol one.
+#
+# MODULE.bazel names the symbols and their values; the tests check the
+# config.h of the repository, and of an overrides repository whose .config
+# turns off a symbol that a probe gates.
+
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "test_settings_values",
+    srcs = ["test_settings_values.c"],
+    deps = ["@settings_values_kconfig//:config"],
+)
+
+cc_test(
+    name = "test_overrides",
+    srcs = ["test_overrides.c"],
+    deps = ["@settings_values_overrides//:config"],
+)

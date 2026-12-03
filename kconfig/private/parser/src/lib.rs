@@ -10,10 +10,10 @@
 //! larger request, until the generation completes. Every round starts the
 //! generation over, so Starlark reads the source tree ahead (the listing of
 //! every directory and every `Kconfig*` file) and the variables the parser
-//! reads on its own; a request that carries them, and the answers of the
-//! tree's `$(shell,...)` commands, usually completes in its first round.
-//! Starlark runs no command either: a command the request has no answer
-//! for is asked for like a file, and is an error there. A path whose
+//! reads on its own; a request that carries them usually completes in its
+//! first round. Nothing runs the tree's `$(shell,...)` commands: a symbol
+//! defined with one takes the value the request has for it
+//! (`settings_values`), and is an error without one. A path whose
 //! directory is listed but which is not in the listing is known to be
 //! missing without a round. The environment is looked up name by name, like
 //! files: a variable is unknown until Starlark answers for it, with null
@@ -36,7 +36,7 @@
 //!   "kconfig": "<absolute path of the root Kconfig>",
 //!   "files": {path: {"exists": bool, "is_dir": bool, "content": str | null}},
 //!   "dirs": {path: [[name, is_dir], ...] | null},
-//!   "shell": {command: {"stdout": str}},  # the answers the repository was given
+//!   "settings_values": {name: value},     # in place of the symbols' defaults
 //!   "kconfig_version": str,               # the kernel release the consumer named
 //!   "parser_version": str,                # the release whose parser to use
 //!   # "repository":
@@ -51,7 +51,7 @@
 //! Response:
 //!
 //! ```text
-//! {"status": "need", "files": [path], "shell": [command], "env": [name]}
+//! {"status": "need", "files": [path], "env": [name]}
 //! {"status": "ok", "files": {name: content}, "manifest": {...}}
 //! {"status": "error", "message": str}
 //! ```

@@ -1,18 +1,16 @@
 //! From parsed symbols to build settings: what kconfig_parser.py did.
 //!
-//! A symbol whose definition names `$(shell,...)`, directly or through a
-//! preprocessor variable, would take a host-dependent default. Where a
-//! `.config` can set it (it is visible) it gets the falsey default of its
-//! type instead, and with a defaults file it must be set there. Where no
-//! `.config` can set it, as it has no prompt or its prompt's condition does
-//! not hold (the kernel's `CC_IS_GCC` and the compiler probes behind it), it
-//! has the value the Kconfig tools calculate for it, as `rendered.config`
-//! does; `settings_labels` replaces it with a build-time value.
+//! A repository may give any symbol a value (`settings_values`), which
+//! replaces the symbol's defaults before the tree is calculated, or name a
+//! build setting that stands in for it (`settings_labels`). Nothing runs a
+//! tree's `$(shell,...)` commands, so a symbol whose definition has one, as
+//! a default or in a condition, is not the tree's to calculate and needs one
+//! of the two; a command in a condition of a symbol so decided holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::parser::{self, Kconfig, Node};
-use crate::{paths, text};
+use crate::parser::{self, Kconfig, Symbol};
+use crate::text;
 
 /// A default, as the Python backend held it: a `bool`, an `int` or a `str`.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,12 +66,33 @@ fn kconfig_type_of(orig_type: i32) -> &'static str {
     }
 }
 
-fn falsey_default(rule: &str) -> Default {
-    match rule {
-        "bool_flag" => Default::Bool(false),
-        "tristate_flag" => Default::Str(b"n".to_vec()),
-        "int_flag" => Default::Int("0".to_string()),
-        _ => Default::Str(Vec::new()),
+/// The value of a symbol nothing gives one, as a `.config` writes it.
+fn empty_value(orig_type: i32) -> &'static [u8] {
+    match orig_type {
+        parser::BOOL | parser::TRISTATE => b"n",
+        parser::INT => b"0",
+        parser::HEX => b"0x0",
+        _ => b"",
+    }
+}
+
+/// Whether `value` is one a symbol of the type can have.
+fn is_value_of(value: &[u8], orig_type: i32) -> bool {
+    match orig_type {
+        parser::BOOL => matches!(value, b"y" | b"n"),
+        parser::TRISTATE => matches!(value, b"y" | b"m" | b"n"),
+        parser::INT => {
+            let digits = value.strip_prefix(b"-").unwrap_or(value);
+            !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
+        }
+        parser::HEX => {
+            let digits = value
+                .strip_prefix(b"0x")
+                .or_else(|| value.strip_prefix(b"0X"))
+                .unwrap_or_default();
+            !digits.is_empty() && digits.iter().all(u8::is_ascii_hexdigit)
+        }
+        _ => true,
     }
 }
 
@@ -84,146 +103,6 @@ fn python_default(str_value: &[u8], rule: &str) -> Default {
         "int_flag" => Default::Int(text::python_int(str_value).unwrap_or_else(|| "0".to_string())),
         _ => Default::Str(str_value.to_vec()),
     }
-}
-
-const BLOCK_STARTERS: &[&[u8]] = &[
-    b"config",
-    b"menuconfig",
-    b"menu",
-    b"endmenu",
-    b"choice",
-    b"endchoice",
-    b"comment",
-    b"source",
-    b"rsource",
-    b"osource",
-    b"orsource",
-    b"if",
-    b"endif",
-    b"mainmenu",
-];
-
-/// What the shell-taint scan needs of one line of a Kconfig source.
-#[derive(Debug, Default)]
-pub struct Line {
-    /// Whether the line starts a block: unindented, with one of
-    /// `BLOCK_STARTERS` as its first word. A symbol's definition runs from
-    /// its node to the next such line.
-    pub starts_block: bool,
-    /// The names of the line's `$(NAME` references.
-    pub references: Vec<Vec<u8>>,
-    /// The preprocessor variable the line assigns, if any, and the names its
-    /// value refers to.
-    pub assignment: Option<(Vec<u8>, Vec<Vec<u8>>)>,
-}
-
-/// Every Kconfig source, scanned, by filename as `kconfig_filenames` lists
-/// it. Each line is scanned once, as the file is read: scanning the lines of
-/// each symbol's definition when the symbol came up, allocations and all,
-/// cost more than parsing the tree under the interpreter Bazel runs the
-/// module with.
-pub type SourceCache = BTreeMap<Vec<u8>, Vec<Line>>;
-
-/// Scan the text of one source.
-pub fn scan_source(content: &[u8]) -> Vec<Line> {
-    text::splitlines(content)
-        .into_iter()
-        .map(scan_line)
-        .collect()
-}
-
-fn scan_line(line: &[u8]) -> Line {
-    let stripped = text::lstrip(line);
-    let starts_block = !stripped.is_empty()
-        && stripped[0] != b'#'
-        && line[0] != b' '
-        && line[0] != b'\t'
-        && BLOCK_STARTERS.contains(&text::first_word(stripped));
-    Line {
-        starts_block,
-        references: text::macro_references(line),
-        assignment: text::variable_assignment(line),
-    }
-}
-
-/// Read and scan every Kconfig source through `read`, which answers None for
-/// a file that cannot be read; such a file is left out, as the Python
-/// backend only warned about it.
-pub fn read_source_files(
-    filenames: &[Vec<u8>],
-    srctree: &[u8],
-    mut read: impl FnMut(&[u8]) -> Option<Vec<u8>>,
-) -> SourceCache {
-    let mut cache = BTreeMap::new();
-    for filename in filenames {
-        let path = if paths::is_absolute(filename) {
-            paths::absolute(filename)
-        } else {
-            paths::absolute(&paths::join(srctree, filename))
-        };
-        if let Some(content) = read(&path) {
-            cache.insert(filename.clone(), scan_source(&content));
-        }
-    }
-    cache
-}
-
-/// The preprocessor variables whose value comes from `$(shell,...)`, directly
-/// or through another tainted variable, across every source.
-pub fn tainted_variables(cache: &SourceCache) -> BTreeSet<Vec<u8>> {
-    let mut assigned: BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> = BTreeMap::new();
-    for lines in cache.values() {
-        for line in lines {
-            if let Some((name, references)) = &line.assignment {
-                assigned
-                    .entry(name.clone())
-                    .or_default()
-                    .extend(references.iter().cloned());
-            }
-        }
-    }
-    let mut tainted = BTreeSet::new();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (name, references) in &assigned {
-            if !tainted.contains(name)
-                && (references.contains(&b"shell"[..])
-                    || references.iter().any(|r| tainted.contains(r)))
-            {
-                tainted.insert(name.clone());
-                changed = true;
-            }
-        }
-    }
-    tainted
-}
-
-/// Whether a definition of the symbol uses `$(shell,...)`, directly or
-/// through a tainted variable: the lines from each node to the next block.
-pub fn is_shell_tainted(nodes: &[Node], cache: &SourceCache, tainted: &BTreeSet<Vec<u8>>) -> bool {
-    for node in nodes {
-        let Some(lines) = cache.get(&node.filename) else {
-            continue;
-        };
-        if node.linenr < 1 {
-            continue;
-        }
-        let start = (node.linenr as usize - 1).min(lines.len());
-        let mut end = start + 1;
-        while end < lines.len() && !lines[end].starts_block {
-            end += 1;
-        }
-        let block = &lines[start..end.min(lines.len())];
-        if block.iter().any(|line| {
-            line.references
-                .iter()
-                .any(|r| r == b"shell" || tainted.contains(r))
-        }) {
-            return true;
-        }
-    }
-    false
 }
 
 /// A node's filename as `kconfig_filenames` lists the file: relative to
@@ -239,173 +118,331 @@ fn listed_filename(filename: &[u8], srctree: &[u8]) -> Vec<u8> {
     filename.to_vec()
 }
 
-/// The settings of every symbol with a type the build settings have.
-///
-/// With `has_defaults`, a `.config` was loaded; a shell-tainted symbol it
-/// could set but does not is an error, unless `labeled` has it, which the
-/// caller provides a build setting for. `srctree` is the parser's, for the
-/// names of files.
-pub fn collect_settings(
+/// Where the symbol is first defined, `init/Kconfig:19`.
+fn location(sym: &Symbol, srctree: &[u8]) -> String {
+    match sym.nodes().first() {
+        Some(node) => format!(
+            "{}:{}",
+            String::from_utf8_lossy(&listed_filename(&node.filename, srctree)),
+            node.linenr
+        ),
+        None => String::new(),
+    }
+}
+
+/// Give the symbols of `values`, by `CONFIG_*` name, their value in place
+/// of their defaults, before anything is calculated. A symbol whose
+/// definition has a `$(shell,...)` needs one: without, where `labeled` has
+/// it (a build setting stands in for it), a default that is a command's
+/// output is the empty value of its type, and otherwise the symbol is an
+/// error that lists them all. So is a value for a
+/// symbol the tree does not have, or that the symbol's type cannot have.
+/// `srctree` is the parser's, for the names of files.
+pub fn apply_settings_values(
     kconf: &Kconfig,
-    cache: &SourceCache,
-    has_defaults: bool,
+    values: &[(Vec<u8>, Vec<u8>)],
     labeled: &BTreeSet<Vec<u8>>,
     srctree: &[u8],
-) -> Result<Vec<Setting>, String> {
-    let tainted = tainted_variables(cache);
-    let mut errors = Vec::new();
+) -> Result<(), String> {
+    let values: BTreeMap<&[u8], &[u8]> = values
+        .iter()
+        .map(|(name, value)| (name.as_slice(), value.as_slice()))
+        .collect();
+    let mut used = BTreeSet::new();
+    let mut missing = Vec::new();
+    let mut invalid = Vec::new();
+    for sym in kconf.unique_defined_syms() {
+        let orig_type = sym.orig_type();
+        if orig_type == parser::UNKNOWN {
+            continue;
+        }
+        let mut config_name = b"CONFIG_".to_vec();
+        config_name.extend_from_slice(&sym.name());
+        let display = String::from_utf8_lossy(&config_name).into_owned();
+        let kconfig_type = kconfig_type_of(orig_type);
+        match values.get(config_name.as_slice()) {
+            Some(value) => {
+                used.insert(config_name.clone());
+                if !is_value_of(value, orig_type) {
+                    invalid.push(format!(
+                        "{display} ({kconfig_type}) cannot be \"{}\"",
+                        String::from_utf8_lossy(value)
+                    ));
+                } else {
+                    sym.set_default(value)?;
+                }
+            }
+            None if !sym.uses_shell() => {}
+            None if labeled.contains(&config_name) => {
+                if sym.default_uses_shell() {
+                    sym.set_default(empty_value(orig_type))?;
+                }
+            }
+            None => missing.push(format!(
+                "        \"{display}\": \"\",  # {kconfig_type}, {}",
+                location(&sym, srctree)
+            )),
+        }
+    }
+    for name in values.keys() {
+        if !used.contains(*name) {
+            invalid.push(format!(
+                "{} is not a symbol of the tree",
+                String::from_utf8_lossy(name)
+            ));
+        }
+    }
+    let mut message = String::new();
+    if !missing.is_empty() {
+        message.push_str(
+            "The Kconfig tree defines these symbols with `$(shell,...)` commands, as a \
+             default or in a condition (`depends on`, `if`), and the repository rule \
+             runs no command. Give each its value with `settings_values` of the \
+             `kconfig.repo`, as the tree's own build would calculate it, or a build \
+             setting with `settings_labels`:\n\n    \
+             settings_values = {\n",
+        );
+        message.push_str(&missing.join("\n"));
+        message.push_str("\n    },\n");
+    }
+    if !invalid.is_empty() {
+        if !message.is_empty() {
+            message.push('\n');
+        }
+        message.push_str("`settings_values` cannot be applied:");
+        for line in invalid {
+            message.push_str("\n  - ");
+            message.push_str(&line);
+        }
+        message.push('\n');
+    }
+    if message.is_empty() {
+        Ok(())
+    } else {
+        Err(message)
+    }
+}
+
+/// The settings of every symbol with a type the build settings have, each
+/// with the value the configuration calculates for it.
+pub fn collect_settings(kconf: &Kconfig) -> Vec<Setting> {
     let mut settings = Vec::new();
     for sym in kconf.unique_defined_syms() {
         let orig_type = sym.orig_type();
         let Some(rule) = rule_of(orig_type) else {
             continue;
         };
-        let nodes: Vec<Node> = sym
-            .nodes()
-            .into_iter()
-            .map(|node| Node {
-                filename: listed_filename(&node.filename, srctree),
-                linenr: node.linenr,
-            })
-            .collect();
-        let shell_tainted = is_shell_tainted(&nodes, cache, &tainted);
-        let name = sym.name();
-        let mut config_name = b"CONFIG_".to_vec();
-        config_name.extend_from_slice(&name);
-        // A tainted symbol a `.config` could set, and none did: its value
-        // would be the host's. One no `.config` can set has the calculated
-        // value, as the Kconfig tools give it.
-        let unset = shell_tainted && sym.visible() && sym.user_value().is_none();
-        if unset && has_defaults && !labeled.contains(&config_name) {
-            let display = String::from_utf8_lossy(&name);
-            errors.push(format!(
-                "CONFIG_{display} uses $(shell,...) for its default but is not \
-                 explicitly set in the defaults file. Run menuconfig or add \
-                 CONFIG_{display}=<value> to your .config file."
-            ));
-        }
-        let default = if unset {
-            falsey_default(rule)
-        } else {
-            python_default(&sym.str_value(), rule)
-        };
         settings.push(Setting {
-            name,
+            name: sym.name(),
             rule,
-            default,
+            default: python_default(&sym.str_value(), rule),
             kconfig_type: kconfig_type_of(orig_type),
             written: sym.written(),
         });
     }
-    if !errors.is_empty() {
-        let mut message = "Defaults file is missing required symbols:".to_string();
-        for error in errors {
-            message.push_str("\n  - ");
-            message.push_str(&error);
-        }
-        return Err(message);
+    settings
+}
+
+/// How many combinations of the labeled symbols' values `derive_settings`
+/// calculates the tree for.
+const MAX_COMBINATIONS: usize = 1024;
+
+/// A labeled symbol whose value others are calculated from: a `bool` or a
+/// `tristate`, with the values it can have.
+#[derive(Clone, Debug)]
+pub struct Input {
+    /// The symbol's name, without `CONFIG_`.
+    pub name: Vec<u8>,
+    pub values: Vec<&'static [u8]>,
+}
+
+/// A symbol whose value follows labeled ones.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Derived {
+    /// The inputs the symbol follows, as indices of `Derivation::inputs`.
+    pub inputs: Vec<usize>,
+    /// For every combination of those inputs' values, an index of
+    /// `Input::values` each, the symbol's value as a `.config` writes it.
+    pub cases: Vec<(Vec<usize>, Case)>,
+}
+
+/// What a combination of values makes of a symbol.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Case {
+    /// Whether the configuration gives the symbol a value, as
+    /// `Setting::written`.
+    pub written: bool,
+    pub value: Vec<u8>,
+}
+
+/// The symbols that follow labeled ones, by name without `CONFIG_`.
+#[derive(Clone, Debug, Default)]
+pub struct Derivation {
+    pub inputs: Vec<Input>,
+    pub derived: BTreeMap<Vec<u8>, Derived>,
+}
+
+/// A symbol's value as its setting takes it: the text of `python_default`.
+fn value_text(sym: &Symbol, rule: &str) -> Vec<u8> {
+    let value = sym.str_value();
+    match rule {
+        "int_flag" => text::python_int(&value)
+            .unwrap_or_else(|| "0".to_string())
+            .into_bytes(),
+        _ => value,
     }
-    Ok(settings)
+}
+
+/// Find the symbols whose value depends on a labeled `bool` or `tristate`.
+/// A labeled symbol's value is a build setting's, known only to the build,
+/// so the tree is calculated once per combination of the values those
+/// symbols can have, and a symbol whose result differs between two is one
+/// the build has to select. The configuration is as it was afterwards.
+pub fn derive_settings(kconf: &Kconfig, labeled: &BTreeSet<Vec<u8>>) -> Result<Derivation, String> {
+    // Most repositories label nothing, and walk no symbol for it.
+    if labeled.is_empty() {
+        return Ok(Derivation::default());
+    }
+    let syms: Vec<(Symbol, &'static str)> = kconf
+        .unique_defined_syms()
+        .into_iter()
+        .filter_map(|sym| rule_of(sym.orig_type()).map(|rule| (sym, rule)))
+        .collect();
+    let is_labeled = |sym: &Symbol| {
+        let mut config_name = b"CONFIG_".to_vec();
+        config_name.extend_from_slice(&sym.name());
+        labeled.contains(&config_name)
+    };
+    let mut inputs = Vec::new();
+    let mut input_syms = Vec::new();
+    for (sym, _) in &syms {
+        let values: Vec<&'static [u8]> = match sym.orig_type() {
+            parser::BOOL => vec![b"y", b"n"],
+            parser::TRISTATE => vec![b"y", b"m", b"n"],
+            _ => continue,
+        };
+        if is_labeled(sym) {
+            inputs.push(Input {
+                name: sym.name(),
+                values,
+            });
+            input_syms.push(sym);
+        }
+    }
+    if inputs.is_empty() {
+        return Ok(Derivation::default());
+    }
+    let mut total = 1usize;
+    for input in &inputs {
+        total = total.saturating_mul(input.values.len());
+    }
+    if total > MAX_COMBINATIONS {
+        return Err(format!(
+            "`settings_labels` names {} bool and tristate symbols, whose values combine \
+             {total} ways, and the symbols that depend on them are calculated for at \
+             most {MAX_COMBINATIONS} combinations.
+",
+            inputs.len()
+        ));
+    }
+
+    // The values of combination `c` are the digits of `c`, the first
+    // input's the least significant.
+    let digits = |mut c: usize| -> Vec<usize> {
+        inputs
+            .iter()
+            .map(|input| {
+                let digit = c % input.values.len();
+                c /= input.values.len();
+                digit
+            })
+            .collect()
+    };
+    for sym in &input_syms {
+        sym.save_defaults();
+    }
+    let mut results: Vec<Vec<Case>> = Vec::with_capacity(total);
+    let mut failure = None;
+    for c in 0..total {
+        for (i, digit) in digits(c).into_iter().enumerate() {
+            if let Err(e) = input_syms[i].set_default(inputs[i].values[digit]) {
+                failure = Some(e);
+            }
+        }
+        results.push(
+            syms.iter()
+                .map(|(sym, rule)| Case {
+                    written: sym.written(),
+                    value: value_text(sym, rule),
+                })
+                .collect(),
+        );
+    }
+    kconf.restore_defaults();
+    if let Some(e) = failure {
+        return Err(e);
+    }
+
+    let mut strides = Vec::with_capacity(inputs.len());
+    let mut stride = 1;
+    for input in &inputs {
+        strides.push(stride);
+        stride *= input.values.len();
+    }
+    let mut derived = BTreeMap::new();
+    for (s, (sym, _)) in syms.iter().enumerate() {
+        if results.iter().all(|r| r[s] == results[0][s]) || is_labeled(sym) {
+            continue;
+        }
+        // The symbol follows an input when changing that one alone changes
+        // the result somewhere.
+        let follows: Vec<usize> = (0..inputs.len())
+            .filter(|&i| {
+                (0..total).any(|c| {
+                    let digit = c / strides[i] % inputs[i].values.len();
+                    digit == 0
+                        && (1..inputs[i].values.len())
+                            .any(|d| results[c + d * strides[i]][s] != results[c][s])
+                })
+            })
+            .collect();
+        let mut cases = BTreeMap::new();
+        for (c, result) in results.iter().enumerate() {
+            let all = digits(c);
+            let key: Vec<usize> = follows.iter().map(|&i| all[i]).collect();
+            cases.entry(key).or_insert_with(|| result[s].clone());
+        }
+        derived.insert(
+            sym.name(),
+            Derived {
+                inputs: follows,
+                cases: cases.into_iter().collect(),
+            },
+        );
+    }
+    Ok(Derivation { inputs, derived })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn cache(sources: &[(&str, &str)]) -> SourceCache {
-        sources
-            .iter()
-            .map(|(name, content)| (name.as_bytes().to_vec(), scan_source(content.as_bytes())))
-            .collect()
+    #[test]
+    fn values_are_checked_against_the_type() {
+        assert!(is_value_of(b"y", parser::BOOL));
+        assert!(!is_value_of(b"m", parser::BOOL));
+        assert!(is_value_of(b"m", parser::TRISTATE));
+        assert!(is_value_of(b"-12", parser::INT));
+        assert!(!is_value_of(b"", parser::INT));
+        assert!(!is_value_of(b"0x1", parser::INT));
+        assert!(is_value_of(b"0x1F", parser::HEX));
+        assert!(!is_value_of(b"1F", parser::HEX));
+        assert!(is_value_of(b"", parser::STRING));
     }
 
     #[test]
-    fn scans_lines() {
-        let lines = scan_source(
-            b"config A\n\tdefault $(B) $(shell,x)\n  config C\n# config D\nE := $(F)\n",
-        );
-        let starts: Vec<bool> = lines.iter().map(|l| l.starts_block).collect();
-        assert_eq!(starts, [true, false, false, false, false]);
-        assert_eq!(lines[1].references, [b"B".to_vec(), b"shell".to_vec()]);
-        assert_eq!(
-            lines[4].assignment,
-            Some((b"E".to_vec(), vec![b"F".to_vec()]))
-        );
-        assert!(lines[0].assignment.is_none());
-    }
-
-    #[test]
-    fn finds_tainted_variables() {
-        let cache = cache(&[("Kconfig", "A := $(shell,x)\nB = $(A)\nC = $(D)\nD := 1\n")]);
-        let tainted = tainted_variables(&cache);
-        assert_eq!(
-            tainted,
-            [b"A".to_vec(), b"B".to_vec()].into_iter().collect()
-        );
-    }
-
-    #[test]
-    fn scans_a_definition_to_the_next_block() {
-        let cache = cache(&[(
-            "Kconfig",
-            "config A\n\tint\n\tdefault $(B)\n\nconfig C\n\tint\n\tdefault 1\n\nconfig D\n\tdefault $(shell,y)\n# $(shell,x)\nconfig E\n\tint\n",
-        )]);
-        let tainted = [b"B".to_vec()].into_iter().collect();
-        let node = |linenr| {
-            vec![Node {
-                filename: b"Kconfig".to_vec(),
-                linenr,
-            }]
-        };
-        assert!(is_shell_tainted(&node(1), &cache, &tainted));
-        assert!(!is_shell_tainted(&node(5), &cache, &tainted));
-        // A comment inside the block counts, as the Python scan had it.
-        assert!(is_shell_tainted(&node(9), &cache, &tainted));
-        assert!(!is_shell_tainted(&node(12), &cache, &tainted));
-        assert!(!is_shell_tainted(
-            &[Node {
-                filename: b"other".to_vec(),
-                linenr: 1
-            }],
-            &cache,
-            &tainted
-        ));
-    }
-
-    #[test]
-    fn converts_defaults() {
-        assert_eq!(python_default(b"y", "bool_flag"), Default::Bool(true));
-        assert_eq!(
-            python_default(b"m", "tristate_flag"),
-            Default::Str(b"m".to_vec())
-        );
-        assert_eq!(
-            python_default(b"12", "int_flag"),
-            Default::Int("12".to_string())
-        );
-        assert_eq!(
-            python_default(b"", "int_flag"),
-            Default::Int("0".to_string())
-        );
-        assert_eq!(
-            python_default(b"0x10", "string_flag"),
-            Default::Str(b"0x10".to_vec())
-        );
-    }
-
-    #[test]
-    fn strips_srctree() {
-        assert_eq!(
-            listed_filename(b"/t/x/Kconfig", b"/t/x"),
-            b"Kconfig".to_vec()
-        );
-        assert_eq!(
-            listed_filename(b"/t/xy/Kconfig", b"/t/x"),
-            b"/t/xy/Kconfig".to_vec()
-        );
-        assert_eq!(
-            listed_filename(b"sub/Kconfig", b"/t/x"),
-            b"sub/Kconfig".to_vec()
-        );
+    fn filenames_are_listed_under_the_tree() {
+        assert_eq!(listed_filename(b"/t/init/Kconfig", b"/t"), b"init/Kconfig");
+        assert_eq!(listed_filename(b"/tree/Kconfig", b"/t"), b"/tree/Kconfig");
     }
 }

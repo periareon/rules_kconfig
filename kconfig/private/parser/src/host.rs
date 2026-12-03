@@ -1,8 +1,7 @@
 //! What Starlark has provided so far, and what a round found missing.
 //!
-//! The module cannot touch the filesystem, the environment or a shell, so a
-//! request carries what Starlark has read, and the lookups here answer from
-//! it. A lookup of something the request does not have hands back a
+//! The module cannot touch the filesystem or the environment, so a request
+//! carries what Starlark has read, and the lookups here answer from it. A lookup of something the request does not have hands back a
 //! placeholder and records the request, so that one round discovers as much
 //! as it can; a round that recorded anything is discarded, and run again
 //! once Starlark has answered. A listed directory answers for the paths
@@ -15,19 +14,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::json::Value;
+use crate::paths;
 use crate::request::Request;
-use crate::{paths, text};
 
 #[derive(Clone, Debug)]
 pub struct FileInfo {
     pub exists: bool,
     pub is_dir: bool,
     pub content: Option<Vec<u8>>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ShellResult {
-    pub stdout: Vec<u8>,
 }
 
 /// Why a file could not be read, with the message of the Python error.
@@ -51,7 +45,6 @@ impl ReadError {
 #[derive(Default)]
 struct Pending {
     files: Requests,
-    shell: Requests,
     env: Requests,
 }
 
@@ -79,7 +72,6 @@ type Listing = Vec<(Vec<u8>, bool)>;
 pub struct Host {
     files: BTreeMap<Vec<u8>, FileInfo>,
     dirs: BTreeMap<Vec<u8>, Option<Listing>>,
-    shell_results: BTreeMap<Vec<u8>, Option<ShellResult>>,
     /// The variables Starlark has looked up; None is unset.
     env: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     pending: Pending,
@@ -115,16 +107,6 @@ impl Host {
                 (paths::internal(path), entries)
             })
             .collect();
-        let shell_results = request
-            .shell
-            .iter()
-            .map(|(command, result)| {
-                let result = result.as_ref().map(|result| ShellResult {
-                    stdout: result.stdout.to_vec(),
-                });
-                (command.to_vec(), result)
-            })
-            .collect();
         let env = request
             .env
             .iter()
@@ -133,7 +115,6 @@ impl Host {
         Host {
             files,
             dirs,
-            shell_results,
             env,
             pending: Pending::default(),
         }
@@ -217,49 +198,9 @@ impl Host {
         }
     }
 
-    /// The output of a `$(shell,...)` command as the parser reads it; None
-    /// while unknown.
-    pub fn shell(&mut self, command: &[u8]) -> Option<Vec<u8>> {
-        if !self.shell_results.contains_key(command) {
-            self.pending.shell.add(command);
-            return None;
-        }
-        let result = self.shell_results.get(command)?.as_ref()?;
-        let lines = text::splitlines(&result.stdout);
-        let joined = lines.join(&b"\n"[..]);
-        let stripped = text::rstrip_newlines(&joined);
-        Some(
-            stripped
-                .iter()
-                .map(|&b| if b == b'\n' { b' ' } else { b })
-                .collect(),
-        )
-    }
-
-    /// What the `$(shell,...)` commands answered, by command, for the
-    /// manifest to keep: the command with the tree's path as `$(srctree)`,
-    /// as the `shell` of a `kconfig.repo` names it, and the output as text,
-    /// with the `\r\n` of a shell on Windows as `\n`, so that a manifest
-    /// reads the same on every host.
-    pub fn shell_answers(&self, srctree: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-        self.shell_results
-            .iter()
-            .filter_map(|(command, result)| {
-                result.as_ref().map(|result| {
-                    (
-                        text::replace(command, srctree, b"$(srctree)"),
-                        text::crlf_to_lf(&result.stdout),
-                    )
-                })
-            })
-            .collect()
-    }
-
     /// Whether this round asked for anything it did not have.
     pub fn pending(&self) -> bool {
-        !self.pending.files.is_empty()
-            || !self.pending.shell.is_empty()
-            || !self.pending.env.is_empty()
+        !self.pending.files.is_empty() || !self.pending.env.is_empty()
     }
 
     /// The `need` response listing what the next round must provide.
@@ -285,7 +226,6 @@ impl Host {
         Value::Object(vec![
             (b"status".to_vec(), Value::str("need")),
             (b"files".to_vec(), as_paths(&self.pending.files)),
-            (b"shell".to_vec(), as_strings(&self.pending.shell)),
             (b"env".to_vec(), as_strings(&self.pending.env)),
         ])
     }
@@ -306,16 +246,6 @@ impl Session {
         }
         self.host.getenv(name).1
     }
-
-    /// `$(shell,...)` as the parser reads it: the host's answer, or "n" where
-    /// there is none yet or it is empty, which tokenizes validly in a bool or
-    /// tristate default; a tainted symbol gets a fixed default regardless.
-    pub fn shell(&mut self, command: &[u8]) -> Vec<u8> {
-        match self.host.shell(command) {
-            Some(output) if !output.is_empty() => output,
-            _ => b"n".to_vec(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -327,7 +257,7 @@ mod tests {
         let request = Request::parse(
             br#"{"files": {"/t/Kconfig": {"exists": true, "is_dir": false, "content": "x"}},
                 "dirs": {"/t": [["Kconfig", false], ["sub", true]], "/t/sub": []},
-                "env": {"A": "1", "B": null}, "shell": {}}"#,
+                "env": {"A": "1", "B": null}}"#,
         )
         .unwrap();
         let mut host = Host::new(&request);
@@ -352,46 +282,6 @@ mod tests {
         assert_eq!(
             needs.get("env").unwrap().as_array().unwrap(),
             &[Value::str("C")]
-        );
-    }
-
-    #[test]
-    fn shell_output_is_one_line() {
-        let request = Request::parse(
-            br#"{"shell": {"echo": {"stdout": "a\nb\n\n", "stderr": "", "return_code": 0}}}"#,
-        )
-        .unwrap();
-        let mut host = Host::new(&request);
-        assert_eq!(host.shell(b"echo").unwrap(), b"a b");
-        assert_eq!(host.shell(b"other"), None);
-    }
-
-    #[test]
-    fn shell_answers_are_recorded_as_text() {
-        let request = Request::parse(
-            br#"{"shell": {"echo": {"stdout": "a\r\nb\r\n", "stderr": "", "return_code": 0}}}"#,
-        )
-        .unwrap();
-        let mut host = Host::new(&request);
-        assert_eq!(host.shell(b"echo").unwrap(), b"a b");
-        assert_eq!(
-            host.shell_answers(b"/tree"),
-            vec![(b"echo".to_vec(), b"a\nb\n".to_vec())]
-        );
-    }
-
-    #[test]
-    fn shell_answers_name_the_tree_as_srctree() {
-        let request =
-            Request::parse(br#"{"shell": {"/tree/scripts/v.sh /tree/cc": {"stdout": "1\n"}}}"#)
-                .unwrap();
-        let host = Host::new(&request);
-        assert_eq!(
-            host.shell_answers(b"/tree"),
-            vec![(
-                b"$(srctree)/scripts/v.sh $(srctree)/cc".to_vec(),
-                b"1\n".to_vec()
-            )]
         );
     }
 }

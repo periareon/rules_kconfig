@@ -46,28 +46,24 @@ def _inputs(repository_ctx):
         base_config = base_config_path,
         settings_labels = manifest.get("settings_labels") or {},
         # The variables the source repository gave the tree, its version,
-        # what the tree's `$(shell,...)` commands answered and whether it
+        # the values it gave in place of symbols' defaults and whether it
         # writes the invisible symbols; it is parsed again with them.
         env = manifest.get("env") or {},
         kconfig_version = kconfig_version,
-        shell = manifest.get("shell") or {},
+        settings_values = manifest.get("settings_values") or {},
         write_invisible = manifest.get("write_invisible", False),
         parser_version = parser_version(kconfig_version, "the manifest of " + str(repository_ctx.attr.kconfig)),
     )
 
 def _generate_with_parser(repository_ctx, backend, inputs):
     """Run the parser, which reads the Kconfig tree through this rule."""
-
-    # The source repository's answers to the tree's `$(shell,...)` commands,
-    # as its manifest recorded them: the configuration is the source's with
-    # other values, not another's answers.
     request = new_request(
         repository_ctx,
         "overrides",
         inputs.kconfig_root,
         inputs.srctree,
         env = inputs.env,
-        shell = inputs.shell,
+        settings_values = inputs.settings_values,
     )
     request["config"] = str(inputs.config)
     request["base_config"] = str(inputs.base_config) if inputs.base_config else None
@@ -77,6 +73,7 @@ def _generate_with_parser(repository_ctx, backend, inputs):
     request["kconfig_version"] = inputs.kconfig_version
     request["parser_version"] = inputs.parser_version
     request["write_invisible"] = inputs.write_invisible
+    request["ignored_settings"] = list(repository_ctx.attr.ignored_settings)
     seed_file(repository_ctx, request, inputs.config)
     if inputs.base_config:
         seed_file(repository_ctx, request, inputs.base_config)
@@ -109,8 +106,9 @@ Kconfig tree, then reparses it where the source repository read it, with the
 parser of the `kconfig_version` the manifest records, as `kconfig_repository`
 did, with a user-provided `.config` file. If the source repository was itself
 created with a `.config`, the overrides are stacked on top of those
-base values. The tree's `$(shell,...)` commands answer as they did for the
-source repository, from its manifest, and `rendered.config` is written as
+base values. The symbols the source repository gave a value
+(`settings_values`) have it here too, from its manifest, and
+`rendered.config` is written as
 the source repository's was (`write_invisible`). Generates a `defs.bzl`
 containing a Starlark transition and wrapper rule that apply the overrides,
 and `:config` and `:dot_config`, the `config.h` and the `.config` of the
@@ -141,6 +139,16 @@ with_kconfig_overrides(
         "config": attr.label(
             doc = ".config file with override values.",
             mandatory = True,
+        ),
+        "ignored_settings": attr.string_list(
+            doc = """\
+The `CONFIG_*` symbols `config` may set to no effect. The overrides cannot
+change a symbol the source repository has a build setting for
+(`settings_labels`), nor one calculated from such a symbol, and a line of
+`config` for one is an error unless the symbol is named here: for a whole
+`.config` as the Kconfig tools write it, which sets every symbol.
+""",
+            default = [],
         ),
         "kconfig": attr.label(
             doc = "Label to the kconfig manifest from the source kconfig repository (e.g. `@my_kconfig//:my_kconfig`).",

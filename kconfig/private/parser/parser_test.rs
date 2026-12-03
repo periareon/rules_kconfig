@@ -162,12 +162,8 @@ impl Host {
                 return response;
             }
             self.needs.push(response.clone());
-            let srctree = request["srctree"].as_str().unwrap().to_string();
             for path in strings(&response["files"]) {
                 request["files"][&path] = Self::stat(Path::new(&path));
-            }
-            for command in strings(&response["shell"]) {
-                request["shell"][&command] = Self::shell(&command, &srctree);
             }
             for name in strings(&response["env"]) {
                 request["env"][&name] = self.getenv(&name);
@@ -200,29 +196,6 @@ impl Host {
             })
             .collect();
         Value::Array(entries)
-    }
-
-    fn shell(command: &str, srctree: &str) -> Value {
-        // The shell `conf` would use for `$(shell,...)`.
-        let mut process = if cfg!(windows) {
-            let mut process = Command::new("cmd.exe");
-            process.arg("/c").arg(command);
-            process
-        } else {
-            let mut process = Command::new("/bin/sh");
-            process.arg("-c").arg(command);
-            process
-        };
-        let output = process
-            .current_dir(srctree)
-            .env("srctree", srctree)
-            .output()
-            .unwrap();
-        json!({
-            "stdout": String::from_utf8_lossy(&output.stdout),
-            "stderr": String::from_utf8_lossy(&output.stderr),
-            "return_code": output.status.code().unwrap_or(-1),
-        })
     }
 
     /// Fill a request as `new_request` in `parser_backend.bzl` does: every
@@ -277,7 +250,6 @@ fn request(command: &str, kconfig: &Path, srctree: Option<&Path>, fields: Value)
         "kconfig": host_path(kconfig),
         "files": {},
         "dirs": {},
-        "shell": {},
         "parser_version": version(),
     }));
     request.extend(object(fields));
@@ -295,7 +267,18 @@ fn repository_request(kconfig: &Path, fields: Value) -> Value {
             "config_ws_path": null,
             "settings_labels": {},
             "settings_options": {},
+            "settings_values": {},
         }),
+    ));
+    request.extend(object(fields));
+    Value::Object(request)
+}
+
+/// A `repository_request` for `tree`, with the values its symbols need.
+fn tree_request(kconfig: &Path, fields: Value) -> Value {
+    let mut request = object(repository_request(
+        kconfig,
+        json!({"settings_values": tree_values()}),
     ));
     request.extend(object(fields));
     Value::Object(request)
@@ -317,6 +300,13 @@ fn write_tree(root: &Path, files: &[(&str, String)]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
+}
+
+/// The values of the symbols of `tree` whose default a `$(shell,...)`
+/// command would give, which every repository of it is given as its
+/// `settings_values`: no command is run.
+fn tree_values() -> Value {
+    json!({"CONFIG_TAINTED": "from-shell", "CONFIG_INDIRECT": "7"})
 }
 
 fn tree() -> Vec<(&'static str, String)> {
@@ -475,13 +465,13 @@ fn contains(files: &BTreeMap<String, String>, name: &str, needle: &str) -> bool 
 
 // `command: repository` produces the repository of the goldens.
 
-/// A tree with sources, a choice, a shell macro and a tainted variable.
+/// A tree with sources, a choice, a shell macro and a variable made of one.
 #[test]
 fn repository() {
     let tmp = tmp_path("repository");
     write_tree(&tmp, &tree());
     let mut host = Host::new();
-    let response = host.run(repository_request(
+    let response = host.run(tree_request(
         &tmp.join("Kconfig"),
         json!({"settings_options": {"CONFIG_COUNT": ["1", "3"]}}),
     ));
@@ -497,17 +487,18 @@ fn repository() {
         ])
     );
     assert!(contains(&files, "BUILD.bazel", "default = \"héllo\""));
-    // The tainted symbols got the falsey defaults, with the shell run through the host.
+    // The symbols a command would give a default have the values given.
     assert!(contains(
         &files,
         "BUILD.bazel",
-        "name = \"CONFIG_TAINTED\",\n    build_setting_default = \"\","
+        "name = \"CONFIG_TAINTED\",\n    build_setting_default = \"from-shell\","
     ));
     assert!(contains(
         &files,
         "BUILD.bazel",
-        "name = \"CONFIG_INDIRECT\",\n    build_setting_default = 0,"
+        "name = \"CONFIG_INDIRECT\",\n    build_setting_default = 7,"
     ));
+    assert_eq!(response["manifest"]["settings_values"], tree_values());
 }
 
 /// Labeled symbols become aliases, in the BUILD file and the manifest.
@@ -516,7 +507,7 @@ fn labels() {
     let tmp = tmp_path("labels");
     write_tree(&tmp, &tree());
     let labels = json!({"CONFIG_TAINTED": "@//:tainted", "CONFIG_COUNT": "@//:count"});
-    let response = Host::new().run(repository_request(
+    let response = Host::new().run(tree_request(
         &tmp.join("Kconfig"),
         json!({"settings_labels": labels}),
     ));
@@ -531,7 +522,7 @@ fn rounds() {
     let tmp = tmp_path("rounds");
     write_tree(&tmp, &tree());
     let mut host = Host::new();
-    host.run(repository_request(&tmp.join("Kconfig"), json!({})));
+    host.run(tree_request(&tmp.join("Kconfig"), json!({})));
     let first = host.first_response.as_ref().unwrap();
     assert_eq!(first["status"], "need");
     assert_eq!(first["files"], json!([host_path(&tmp.join("Kconfig"))]));
@@ -639,7 +630,7 @@ fn defaults() {
         "CONFIG_FOO=y\nCONFIG_COUNT=42\nCONFIG_TAINTED=\"set\"\nCONFIG_INDIRECT=5\nCONFIG_DRIVER_A=m\nCONFIG_PICK_B=y\n",
     )
     .unwrap();
-    let response = Host::new().run(repository_request(
+    let response = Host::new().run(tree_request(
         &tmp.join("Kconfig"),
         json!({
             "defaults": host_path(&tmp.join(".config")),
@@ -656,29 +647,25 @@ fn defaults() {
     ));
 }
 
-/// The generator's exit with a message becomes an error response.
+/// A symbol whose default is the output of a command, with no value given,
+/// is an error that lists every one, in the form of the attribute.
 #[test]
-fn missing_tainted_default_is_an_error() {
-    let tmp = tmp_path("missing_tainted_default_is_an_error");
+fn a_shell_default_without_a_value_is_an_error() {
+    let tmp = tmp_path("a_shell_default_without_a_value_is_an_error");
     write_tree(&tmp, &tree());
-    std::fs::write(tmp.join(".config"), "CONFIG_FOO=y\n").unwrap();
-    let response = Host::new().run(repository_request(
-        &tmp.join("Kconfig"),
-        json!({
-            "defaults": host_path(&tmp.join(".config")),
-            "config_ws_path": ".config",
-        }),
-    ));
+    let mut host = Host::new();
+    let response = host.run(repository_request(&tmp.join("Kconfig"), json!({})));
     assert_eq!(response["status"], "error");
     let message = response["message"].as_str().unwrap();
     assert!(
-        message.contains("CONFIG_TAINTED uses $(shell,...)"),
+        message.contains("        \"CONFIG_TAINTED\": \"\",  # string, Kconfig:31\n"),
         "{message}"
     );
     assert!(
-        message.contains("CONFIG_INDIRECT uses $(shell,...)"),
+        message.contains("        \"CONFIG_INDIRECT\": \"\",  # int, Kconfig:37\n"),
         "{message}"
     );
+    assert!(!message.contains("CONFIG_COUNT"), "{message}");
 }
 
 /// A root Kconfig that does not exist is reported, not retried.
@@ -720,6 +707,7 @@ fn overrides() {
             "kconfig_repo": "@@ext+",
             "config_ws_path": "override.config",
             "settings_labels": {},
+            "settings_values": tree_values(),
         }),
     ));
     let files = decoded_files(&response);
@@ -828,7 +816,6 @@ fn paths_are_returned_in_host_form() {
         "kconfig": "C:/tree/Kconfig",
         "files": {},
         "dirs": {},
-        "shell": {},
         "repo_name": "win_kconfig",
         "defaults": null,
         "config_ws_path": null,
@@ -855,7 +842,6 @@ fn paths_are_returned_in_host_form() {
         for name in strings(&response["env"]) {
             request["env"][&name] = Value::Null;
         }
-        assert!(strings(&response["shell"]).is_empty());
     }
     assert_eq!(response["status"], "ok", "{response}");
     assert_eq!(
@@ -998,7 +984,7 @@ fn example(name: &str) -> String {
              config TRISTATE\n\ttristate \"Tristate Feature support\"\n\thelp\n\t  Example tristate option.\n"
         }
         "settings_labels" => {
-            "# Kconfig demonstrating setting_labels for shell-tainted symbols.\n\
+            "# Kconfig demonstrating setting_labels for a default a command gives.\n\
              \n\
              mainmenu \"Setting Labels example\"\n\
              \n\
@@ -1006,8 +992,8 @@ fn example(name: &str) -> String {
              \n\
              config VERSION\n\tint\n\tdefault $(shell,echo 99)\n\thelp\n\
              \t  Version derived from the build environment.\n\
-             \t  The $(shell,...) default cannot be resolved at repository-rule\n\
-             \t  time; use setting_labels to supply the value from a custom rule.\n"
+             \t  No $(shell,...) command is run at repository-rule time; use\n\
+             \t  setting_labels to supply the value from a custom rule.\n"
         }
         _ => unreachable!(),
     };
@@ -1223,53 +1209,192 @@ fn write_invisible_writes_every_symbol() {
     );
 }
 
-/// A shell-tainted symbol without a prompt, or whose prompt's condition does
-/// not hold, cannot be set by a defaults file; it is not an error that the
-/// file leaves it out, and it keeps the value the tools calculate. One the
-/// file sets takes the value set.
+/// The value given for a symbol replaces its defaults and nothing else: its
+/// dependencies still decide whether it has a value, and a `.config` still
+/// sets one with a prompt.
 #[test]
-fn a_symbol_no_config_can_set_keeps_the_calculated_value() {
-    let tmp = tmp_path("a_symbol_no_config_can_set_keeps_the_calculated_value");
+fn a_value_replaces_the_defaults_under_the_dependencies() {
+    let tmp = tmp_path("a_value_replaces_the_defaults_under_the_dependencies");
     write_tree(
         &tmp,
         &[(
             "Kconfig",
             "config PROBE\n\tbool\n\tdefault $(shell,echo y)\n\
+             config NEGATED\n\tdef_bool !$(shell,echo y)\n\
              config OFF\n\tbool\n\
              config HIDDEN\n\tint \"Hidden\"\n\tdepends on OFF\n\tdefault $(shell,echo 4)\n\
-             config SET\n\tint \"Set\"\n\tdefault $(shell,echo 8)\n"
+             config SET\n\tint \"Set\"\n\tdefault $(shell,echo 8)\n\
+             config BOTH\n\tint\n\tdefault $(shell,echo 1) if OFF\n\tdefault 3\n\
+             config USES\n\tint\n\tdefault 5 if PROBE && !NEGATED\n\tdefault 6\n"
                 .to_string(),
         )],
     );
-    let fields = json!({
-        "defaults": host_path(&tmp.join(".config")),
-        "config_ws_path": ".config",
-    });
     std::fs::write(tmp.join(".config"), "CONFIG_SET=2\n").unwrap();
-    let response = Host::new().run(repository_request(&tmp.join("Kconfig"), fields.clone()));
+    let values = json!({
+        "CONFIG_PROBE": "y",
+        "CONFIG_NEGATED": "n",
+        "CONFIG_HIDDEN": "4",
+        "CONFIG_SET": "8",
+        "CONFIG_BOTH": "9",
+    });
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": values}),
+    ));
     let files = decoded_files(&response);
-    let build = &files["BUILD.bazel"];
-    assert!(build.contains("name = \"CONFIG_PROBE\",\n    build_setting_default = True,"));
-    assert!(build.contains("name = \"CONFIG_HIDDEN\",\n    build_setting_default = 0,"));
-    assert!(build.contains("name = \"CONFIG_SET\",\n    build_setting_default = 2,"));
+    assert_eq!(
+        files["rendered.config"],
+        "CONFIG_PROBE=y\nCONFIG_SET=8\nCONFIG_BOTH=9\nCONFIG_USES=5\n"
+    );
 
-    std::fs::write(tmp.join(".config"), "").unwrap();
-    let response = Host::new().run(repository_request(&tmp.join("Kconfig"), fields));
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({
+            "settings_values": values,
+            "defaults": host_path(&tmp.join(".config")),
+            "config_ws_path": ".config",
+        }),
+    ));
+    let files = decoded_files(&response);
+    assert!(contains(&files, "rendered.config", "CONFIG_SET=2\n"));
+}
+
+/// A symbol with a `$(shell,...)` in a condition needs a value like one
+/// whose default is a command: without, it is an error; with one, the
+/// value is its default and the condition holds. An `$(error-if,...)` over
+/// a command does not fire.
+#[test]
+fn a_shell_condition_needs_a_value() {
+    let tmp = tmp_path("a_shell_condition_needs_a_value");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "success = $(shell,{ $(1); } >/dev/null 2>&1 && echo \"y\" || echo \"n\")\n\
+             $(error-if,$(success,false),no compiler)\n\
+             config GATED\n\tbool \"Gated\"\n\tdepends on $(success,true)\n\tdefault y\n\
+             config CONDITIONAL\n\tint\n\tdefault 5 if $(success,true)\n\tdefault 6\n\
+             if $(success,true)\n\
+             config INSIDE\n\tbool\n\tdefault y\n\
+             endif\n\
+             config PLAIN\n\tbool\n\tdefault y\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(&tmp.join("Kconfig"), json!({})));
+    assert_eq!(response["status"], "error");
+    let message = response["message"].as_str().unwrap();
+    for name in ["GATED", "CONDITIONAL", "INSIDE"] {
+        assert!(
+            message.contains(&format!("        \"CONFIG_{name}\": \"\",  # ")),
+            "{message}"
+        );
+    }
+    assert!(!message.contains("CONFIG_PLAIN"), "{message}");
+
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {
+            "CONFIG_GATED": "y",
+            "CONFIG_CONDITIONAL": "7",
+            "CONFIG_INSIDE": "n",
+        }}),
+    ));
+    let files = decoded_files(&response);
+    assert_eq!(
+        files["rendered.config"],
+        "CONFIG_GATED=y\nCONFIG_CONDITIONAL=7\nCONFIG_PLAIN=y\n"
+    );
+}
+
+/// Any symbol may be given a value, one that runs no command and has no
+/// prompt too; the symbols that depend on it follow.
+#[test]
+fn any_symbol_may_be_given_a_value() {
+    let tmp = tmp_path("any_symbol_may_be_given_a_value");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config PLAIN\n\tint\n\tdefault 1\n\
+             config HIDDEN\n\tbool\n\
+             config USES\n\tint\n\tdefault 5 if HIDDEN\n\tdefault 6\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {"CONFIG_PLAIN": "2", "CONFIG_HIDDEN": "y"}}),
+    ));
+    let files = decoded_files(&response);
+    assert_eq!(
+        files["rendered.config"],
+        "CONFIG_PLAIN=2\nCONFIG_HIDDEN=y\nCONFIG_USES=5\n"
+    );
+}
+
+/// A value for a symbol the tree does not have, or that the symbol's type
+/// cannot have, is an error naming each.
+#[test]
+fn a_value_that_cannot_apply_is_an_error() {
+    let tmp = tmp_path("a_value_that_cannot_apply_is_an_error");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config PROBE\n\tbool\n\tdefault $(shell,echo y)\n\
+             config COUNT\n\tint\n\tdefault $(shell,echo 4)\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {
+            "CONFIG_PROBE": "y",
+            "CONFIG_COUNT": "four",
+            "CONFIG_GONE": "y",
+        }}),
+    ));
     assert_eq!(response["status"], "error");
     let message = response["message"].as_str().unwrap();
     assert!(
-        message.contains("CONFIG_SET uses $(shell,...)"),
+        message.contains("CONFIG_COUNT (int) cannot be \"four\""),
+        "{message}"
+    );
+    assert!(
+        message.contains("CONFIG_GONE is not a symbol of the tree"),
         "{message}"
     );
     assert!(!message.contains("CONFIG_PROBE"), "{message}");
-    assert!(!message.contains("CONFIG_HIDDEN"), "{message}");
 }
 
-/// What the `$(shell,...)` commands answered is kept in the manifest, and an
-/// overrides repository given the answers asks the host for none.
+/// A symbol a build setting stands in for needs no value: it has the empty
+/// one of its type where the tree is calculated.
 #[test]
-fn the_shell_answers_are_recorded_and_replayed() {
-    let tmp = tmp_path("the_shell_answers_are_recorded_and_replayed");
+fn a_labeled_symbol_needs_no_value() {
+    let tmp = tmp_path("a_labeled_symbol_needs_no_value");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config VERSION\n\tint\n\tdefault $(shell,echo 99)\n\
+             config NEWER\n\tdef_bool VERSION > 50\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {}, "settings_labels": {"CONFIG_VERSION": "@//:version"}}),
+    ));
+    let files = decoded_files(&response);
+    assert_eq!(files["rendered.config"], "CONFIG_VERSION=0\n");
+}
+
+/// The values given are kept in the manifest, for an overrides repository
+/// to parse the tree with the same.
+#[test]
+fn the_values_given_are_recorded_and_replayed() {
+    let tmp = tmp_path("the_values_given_are_recorded_and_replayed");
     write_tree(
         &tmp,
         &[(
@@ -1279,23 +1404,22 @@ fn the_shell_answers_are_recorded_and_replayed() {
                 .to_string(),
         )],
     );
-    let response = Host::new().run(repository_request(&tmp.join("Kconfig"), json!({})));
-    // As text on every host: cmd.exe's `echo` ends the line with CRLF, which
-    // the manifest keeps as LF.
-    assert_eq!(
-        response["manifest"]["shell"],
-        json!({"echo probed": "probed\n"})
-    );
+    let values = json!({"CONFIG_PROBED": "as given"});
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": values}),
+    ));
+    assert_eq!(response["manifest"]["settings_values"], values);
     let files = decoded_files(&response);
     assert!(contains(
         &files,
         "rendered.config",
-        "CONFIG_PROBED=\"probed\"\n"
+        "CONFIG_PROBED=\"as given\"\n"
     ));
 
     let config = tmp.join("override.config");
     std::fs::write(&config, "CONFIG_SET=2\n").unwrap();
-    let mut request = request(
+    let request = request(
         "overrides",
         &tmp.join("Kconfig"),
         Some(&tmp),
@@ -1303,21 +1427,15 @@ fn the_shell_answers_are_recorded_and_replayed() {
             "config": host_path(&config),
             "kconfig_repo": "@@ext+",
             "settings_labels": {},
+            "settings_values": values,
         }),
     );
-    request["shell"]["echo probed"] = json!({"stdout": "as recorded\n"});
-    let mut host = Host::new();
-    let files = decoded_files(&host.run(request));
+    let files = decoded_files(&Host::new().run(request));
     assert!(contains(
         &files,
         "rendered.config",
-        "CONFIG_PROBED=\"as recorded\"\nCONFIG_SET=2\n"
+        "CONFIG_PROBED=\"as given\"\nCONFIG_SET=2\n"
     ));
-    assert!(
-        host.needs
-            .iter()
-            .all(|need| strings(&need["shell"]).is_empty())
-    );
 }
 
 /// The variables of the `env` attribute, which Starlark merges into the
@@ -1368,7 +1486,7 @@ fn the_variables_given_are_recorded() {
 #[test]
 fn crlf_line_endings_read_as_text() {
     let tmp = tmp_path("crlf_line_endings_read_as_text");
-    let text = "VERSION := $(shell,echo 7)\r\nconfig INDIRECT\r\n\tint \"Through a variable\"\r\n\tdefault $(VERSION)\r\n";
+    let text = "VERSION := 7\r\nconfig INDIRECT\r\n\tint \"Through a variable\"\r\n\tdefault $(VERSION)\r\n";
     std::fs::write(tmp.join("Kconfig"), text).unwrap();
     assert!(contains_bytes(
         &std::fs::read(tmp.join("Kconfig")).unwrap(),
@@ -1377,11 +1495,199 @@ fn crlf_line_endings_read_as_text() {
     let response = Host::new().run(repository_request(&tmp.join("Kconfig"), json!({})));
     let files = decoded_files(&response);
     assert!(contains(&files, "rendered.config", "CONFIG_INDIRECT=7\n"));
-    // Tainted and visible, the flag keeps the falsey default; the name
-    // itself came through without the `\r`.
+    // The name itself came through without the `\r`.
     assert!(contains(
         &files,
         "BUILD.bazel",
-        "name = \"CONFIG_INDIRECT\",\n    build_setting_default = 0,"
+        "name = \"CONFIG_INDIRECT\",\n    build_setting_default = 7,"
     ));
+}
+
+/// A tree whose symbols follow two labeled ones, as a compiler's kind and
+/// what is calculated from it.
+const FOLLOWING_TREE: &str = "config CC_IS_GCC\n\tdef_bool $(shell,echo y)\n\
+     config NIGHTLY\n\tbool\n\
+     config PLUGINS\n\tdef_bool CC_IS_GCC\n\
+     config LIMIT\n\tint\n\tdefault 600 if PLUGINS\n\tdefault 100\n\
+     config BOTH\n\tbool \"Both\"\n\tdepends on PLUGINS && NIGHTLY\n\
+     config ALONE\n\tbool \"Alone\"\n";
+
+fn following_labels() -> Value {
+    json!({"CONFIG_CC_IS_GCC": "@//:cc_is_gcc", "CONFIG_NIGHTLY": "@//:nightly"})
+}
+
+/// A symbol calculated from a labeled bool has the value the build's
+/// setting makes of it: a `select()` over the labeled symbols it follows,
+/// for each value they can have, where any other symbol is a flag.
+#[test]
+fn a_symbol_that_follows_a_labeled_one_is_selected() {
+    let tmp = tmp_path("a_symbol_that_follows_a_labeled_one_is_selected");
+    write_tree(&tmp, &[("Kconfig", FOLLOWING_TREE.to_string())]);
+    let defaults = tmp.join("defaults.config");
+    std::fs::write(&defaults, "CONFIG_BOTH=y\nCONFIG_ALONE=y\n").unwrap();
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"defaults": host_path(&defaults), "settings_labels": following_labels()}),
+    ));
+    let files = decoded_files(&response);
+    for expected in [
+        "config_setting(\n    name = \"kconfig_when.CC_IS_GCC_y\",\n    flag_values = {\n        \":CONFIG_CC_IS_GCC\": \"y\",\n    },\n)\n",
+        "kconfig_derived_setting(\n    name = \"CONFIG_PLUGINS\",\n    type = \"bool\",\n    value = select({\n        \":kconfig_when.CC_IS_GCC_y\": [\"y\"],\n        \":kconfig_when.CC_IS_GCC_n\": [],\n    }),\n",
+        // Not a bool, and one symbol further from the labeled one.
+        "    name = \"CONFIG_LIMIT\",\n    type = \"int\",\n    value = select({\n        \":kconfig_when.CC_IS_GCC_y\": [\"600\"],\n        \":kconfig_when.CC_IS_GCC_n\": [\"100\"],\n    }),\n",
+        // Both labeled symbols, and the `.config` that turns it on.
+        "    name = \"CONFIG_BOTH\",\n    type = \"bool\",\n    value = select({\n        \":kconfig_when.CC_IS_GCC_y.NIGHTLY_y\": [\"y\"],\n        \":kconfig_when.CC_IS_GCC_y.NIGHTLY_n\": [],\n        \":kconfig_when.CC_IS_GCC_n.NIGHTLY_y\": [],\n        \":kconfig_when.CC_IS_GCC_n.NIGHTLY_n\": [],\n    }),\n",
+        "bool_flag(\n    name = \"CONFIG_ALONE\",\n    build_setting_default = True,\n",
+    ] {
+        assert!(contains(&files, "BUILD.bazel", expected), "{expected}");
+    }
+    // The configuration is as it was once the values were tried: the
+    // labeled symbols have the empty value.
+    assert_eq!(
+        files["rendered.config"],
+        "CONFIG_LIMIT=100\nCONFIG_ALONE=y\n"
+    );
+    // A bool that is no flag has `config_setting`s all the same.
+    assert!(contains(
+        &files,
+        "settings.bzl",
+        "_BOOL_SETTINGS = [\n    Label(\"//:CONFIG_CC_IS_GCC\"),\n    Label(\"//:CONFIG_NIGHTLY\"),\n    Label(\"//:CONFIG_PLUGINS\"),\n    Label(\"//:CONFIG_BOTH\"),\n]\n"
+    ));
+    assert!(contains(
+        &files,
+        "settings.bzl",
+        "_BOOL_FLAGS = [\n    Label(\"//:CONFIG_ALONE\"),\n]\n"
+    ));
+}
+
+/// An overrides repository leaves the symbols that follow labeled ones to
+/// the source repository, as it leaves the labeled ones: its transition
+/// sets flags. A `.config` line for one would change nothing, and is an
+/// error that names what to remove or to list in `ignored_settings`; with
+/// the symbols listed the rest of the file applies.
+#[test]
+fn overrides_leave_the_symbols_that_follow_labeled_ones() {
+    let tmp = tmp_path("overrides_leave_the_symbols_that_follow_labeled_ones");
+    write_tree(&tmp, &[("Kconfig", FOLLOWING_TREE.to_string())]);
+    let config = tmp.join("override.config");
+    std::fs::write(
+        &config,
+        "# CONFIG_CC_IS_GCC is not set\nCONFIG_BOTH=y\nCONFIG_ALONE=y\n",
+    )
+    .unwrap();
+    let base_config = tmp.join("base.config");
+    std::fs::write(&base_config, "CONFIG_BOTH=y\n").unwrap();
+    let overrides = |ignored: Value| {
+        request(
+            "overrides",
+            &tmp.join("Kconfig"),
+            Some(&tmp),
+            json!({
+                "config": host_path(&config),
+                "base_config": host_path(&base_config),
+                "kconfig_repo": "@@ext+",
+                "settings_labels": following_labels(),
+                "settings_values": {},
+                "ignored_settings": ignored,
+            }),
+        )
+    };
+    let response = Host::new().run(overrides(json!(["CONFIG_BOTH"])));
+    assert_eq!(response["status"], "error");
+    let message = response["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "  - CONFIG_CC_IS_GCC has its value from a build setting (`settings_labels`)"
+        ),
+        "{message}"
+    );
+    assert!(message.contains("ignored_settings = [\n        \"CONFIG_CC_IS_GCC\",\n    ],"));
+    assert!(!message.contains("CONFIG_BOTH"), "{message}");
+
+    let response = Host::new().run(overrides(json!(["CONFIG_CC_IS_GCC"])));
+    let message = response["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "  - CONFIG_BOTH follows the build setting of CONFIG_CC_IS_GCC, CONFIG_NIGHTLY"
+        ),
+        "{message}"
+    );
+
+    let files =
+        decoded_files(&Host::new().run(overrides(json!(["CONFIG_CC_IS_GCC", "CONFIG_BOTH"]))));
+    assert!(contains(
+        &files,
+        "defs.bzl",
+        "_ORIGINAL_DEFAULTS = {\n    \"@@ext+//:CONFIG_ALONE\": False,\n}\n"
+    ));
+    assert!(contains(
+        &files,
+        "defs.bzl",
+        "_OVERRIDES = {\n    \"@@ext+//:CONFIG_ALONE\": True,\n}\n"
+    ));
+}
+
+/// The source repository's selection of a symbol that follows labeled ones
+/// stands under the overrides, so a `.config` that would have it otherwise
+/// is an error whatever `ignored_settings` names: by setting the symbol, or
+/// by setting a flag the symbol depends on as well.
+#[test]
+fn overrides_cannot_change_what_follows_a_labeled_symbol() {
+    let tmp = tmp_path("overrides_cannot_change_what_follows_a_labeled_symbol");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config GCC\n\tbool\n\
+             config OPT\n\tbool \"Opt\"\n\
+             config FAST\n\tdef_bool GCC && OPT\n\
+             config CHOSEN\n\tbool \"Chosen\"\n\tdepends on GCC\n"
+                .to_string(),
+        )],
+    );
+    let base_config = tmp.join("base.config");
+    std::fs::write(&base_config, "CONFIG_CHOSEN=y\n").unwrap();
+    let overrides = |name: &str, text: &str, ignored: Value| {
+        let config = tmp.join(name);
+        std::fs::write(&config, text).unwrap();
+        Host::new().run(request(
+            "overrides",
+            &tmp.join("Kconfig"),
+            Some(&tmp),
+            json!({
+                "config": host_path(&config),
+                "base_config": host_path(&base_config),
+                "kconfig_repo": "@@ext+",
+                "settings_labels": {"CONFIG_GCC": "@//:gcc"},
+                "settings_values": {},
+                "ignored_settings": ignored,
+            }),
+        ))
+    };
+
+    // The source has FAST off whatever the compiler, as OPT is off there.
+    let response = overrides("flag.config", "CONFIG_OPT=y\n", json!([]));
+    assert_eq!(response["status"], "error");
+    let message = response["message"].as_str().unwrap();
+    assert!(
+        message.contains("  - CONFIG_FAST follows the build setting of CONFIG_GCC"),
+        "{message}"
+    );
+    assert!(!message.contains("ignored_settings"), "{message}");
+
+    // The source has CHOSEN on with GCC, and naming it changes nothing.
+    let response = overrides(
+        "symbol.config",
+        "# CONFIG_CHOSEN is not set\n",
+        json!(["CONFIG_CHOSEN"]),
+    );
+    let message = response["message"].as_str().unwrap();
+    assert!(
+        message.contains("  - CONFIG_CHOSEN follows the build setting of CONFIG_GCC"),
+        "{message}"
+    );
+
+    // As the source has it, the line is only noise.
+    let response = overrides("same.config", "CONFIG_CHOSEN=y\n", json!(["CONFIG_CHOSEN"]));
+    assert_eq!(response["status"], "ok");
 }

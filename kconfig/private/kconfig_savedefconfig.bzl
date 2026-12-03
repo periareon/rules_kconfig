@@ -1,6 +1,7 @@
 """kconfig_savedefconfig"""
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+load(":kconfig_derived_setting.bzl", "KconfigDerivedInfo")
 
 def _format_bool(name, value):
     if value:
@@ -28,6 +29,10 @@ def _kconfig_savedefconfig_impl(ctx):
     types = ctx.attr.types
 
     for setting in ctx.attr.settings:
+        # A symbol that follows other settings is not one to save: the
+        # Kconfig tools calculate it again.
+        if KconfigDerivedInfo in setting:
+            continue
         info = setting[BuildSettingInfo]
         name = setting.label.name
         value = info.value

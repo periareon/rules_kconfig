@@ -54,6 +54,10 @@ pub struct Shim {
     symbol_user_tri: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
     symbol_user_str: unsafe extern "C" fn(sym: *mut symbol) -> *const c_char,
     symbol_nodes: unsafe extern "C" fn(sym: *mut symbol, count: *mut usize) -> *mut *mut menu,
+    symbol_shell_use: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
+    symbol_set_default: unsafe extern "C" fn(sym: *mut symbol, value: *const c_char),
+    symbol_save_defaults: unsafe extern "C" fn(sym: *mut symbol),
+    restore_defaults: unsafe extern "C" fn(),
     menu_filename: unsafe extern "C" fn(menu: *mut menu) -> *const c_char,
     menu_lineno: unsafe extern "C" fn(menu: *mut menu) -> c_int,
 }
@@ -184,6 +188,14 @@ impl Shim {
         }
     }
 
+    /// Put back the defaults of every symbol `Symbol::save_defaults` was
+    /// called for, as they were then.
+    pub fn restore_defaults(&self) {
+        // SAFETY: the parser walks its own list of the saved defaults,
+        // whose symbols and properties live as long as the process.
+        unsafe { (self.restore_defaults)() }
+    }
+
     /// The symbol of every menu node, depth first in the order of the tree,
     /// with repeats and without choices.
     pub fn menu_symbols(&'static self) -> Vec<Symbol> {
@@ -281,6 +293,24 @@ impl Symbol {
                 ptr,
             })
             .collect()
+    }
+
+    /// How the definition uses `$(shell,...)`: bit 1 when a default's value
+    /// comes from a command, bit 2 when a condition does.
+    pub fn shell_use(&self) -> c_int {
+        self.get(self.shim.symbol_shell_use)
+    }
+
+    /// Remember the symbol's defaults, for `Shim::restore_defaults`.
+    pub fn save_defaults(&self) {
+        self.get(self.shim.symbol_save_defaults)
+    }
+
+    /// Replace the symbol's defaults with `value`, under its dependencies.
+    pub fn set_default(&self, value: &CStr) {
+        // SAFETY: as `get`; `CStr` guarantees the terminating NUL, and the
+        // parser copies the value during the call.
+        unsafe { (self.shim.symbol_set_default)(self.ptr, value.as_ptr()) }
     }
 }
 
@@ -468,21 +498,4 @@ pub unsafe extern "C" fn kconfig_rust_getenv(name: *const c_char) -> *mut c_char
         Some(value) => c_copy(&value),
         None => std::ptr::null_mut(),
     }
-}
-
-/// # Safety
-/// `command` is a NUL-terminated string or null; `len` is writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kconfig_rust_shell(
-    command: *const c_char,
-    len: *mut usize,
-) -> *mut c_char {
-    // SAFETY: per the contract.
-    let command = unsafe { bytes_of(command) };
-    let output = with_current(b"n".to_vec(), |session| session.shell(&command));
-    // SAFETY: per the contract.
-    unsafe {
-        *len = output.len();
-    }
-    c_copy(&output)
 }

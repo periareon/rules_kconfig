@@ -1,9 +1,9 @@
-# Demonstrates setting_labels: replacing a shell-tainted Kconfig symbol
-# with a user-provided rule that supplies the value at build time.
+# Demonstrates setting_labels: replacing a Kconfig symbol whose default is
+# a $(shell,...) command with a user-provided rule that supplies the value
+# at build time.
 #
-# CONFIG_VERSION's default runs $(shell,...) in Kconfig, which the
-# repository rule does not run: MODULE.bazel gives the command's answer
-# with `shell`, and its settings_labels maps the symbol to
+# The repository rule runs no command, so CONFIG_VERSION has no value of
+# its own: the settings_labels of MODULE.bazel maps the symbol to
 # //:version_setting, which provides the build's value via
 # BuildSettingInfo.
 

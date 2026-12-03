@@ -4,8 +4,8 @@
 # (`make CROSS_COMPILE=scripts/dummy-tools/`), which answers every compiler
 # and linker probe the same way on every host; the oracle runs in the tree,
 # where the paths resolve. MODULE.bazel repeats this table for the
-# `kconfig.repo` tags, as it cannot load this file, with what the probes
-# answer (`shell`), which the repository rule does not run.
+# `kconfig.repo` tags, as it cannot load this file, with the values of the
+# symbols the probes decide (`settings_values`): the repository rule runs none.
 LINUX_ENV = {
     "BINDGEN": "no-bindgen",
     "CC": "scripts/dummy-tools/gcc",

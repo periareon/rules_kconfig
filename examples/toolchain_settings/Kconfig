@@ -1,0 +1,48 @@
+# Kconfig demonstrating symbols that follow the build's toolchains: the
+# tree asks its C and Rust compilers what they are, and calculates other
+# symbols from the answers.
+
+mainmenu "Toolchain Settings example"
+
+success = $(shell,{ $(1); } >/dev/null 2>&1 && echo "y" || echo "n")
+
+config CC_IS_GCC
+	def_bool $(success,$(CC) --version | grep -q gcc)
+	help
+	  Whether the C compiler is GCC: a build setting stands in for the
+	  command, with the answer of Bazel's C++ toolchain.
+
+config RUSTC_IS_NIGHTLY
+	def_bool $(success,$(RUSTC) --version | grep -q nightly)
+	help
+	  Whether rustc is a nightly: a build setting stands in again, with
+	  the answer of the Rust toolchain.
+
+config HAVE_GCC_PLUGINS
+	def_bool CC_IS_GCC
+	help
+	  Follows the C compiler.
+
+config INLINE_LIMIT
+	int
+	default 600 if HAVE_GCC_PLUGINS
+	default 100
+	help
+	  Follows the C compiler one symbol further, and is not a bool.
+
+config RUST_UNSTABLE
+	def_bool RUSTC_IS_NIGHTLY
+	help
+	  Follows the Rust compiler.
+
+config FAST_PATH
+	bool "Fast path"
+	depends on HAVE_GCC_PLUGINS && RUST_UNSTABLE
+	help
+	  Follows both: the `.config` turns it on, and it is on where the C
+	  compiler is GCC and rustc is a nightly.
+
+config VERBOSE
+	bool "Verbose"
+	help
+	  Follows neither, and stays a flag.

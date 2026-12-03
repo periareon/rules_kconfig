@@ -1,6 +1,7 @@
 """kconfig_config"""
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+load(":kconfig_derived_setting.bzl", "KconfigDerivedInfo")
 
 # What `conf` writes before the symbols, but for the line naming the tree.
 # Spelled with `\n`: a checkout with CRLF line endings puts a `\r` in a
@@ -51,6 +52,8 @@ def _kconfig_config_impl(ctx):
         # give such a setting another value, which is then written like
         # any other.
         if name in unset and str(value) == unset[name]:
+            continue
+        if KconfigDerivedInfo in setting and not setting[KconfigDerivedInfo].written:
             continue
         kconfig_type = ctx.attr.types.get(name)
         if kconfig_type == None:

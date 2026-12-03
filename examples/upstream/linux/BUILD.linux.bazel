@@ -8,7 +8,11 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Kconfig"])
+exports_files([
+    "Kconfig",
+    "arch/arm64/configs/defconfig",
+    "arch/x86/configs/x86_64_defconfig",
+])
 
 # What configuring reads: every Kconfig file (scripts/Kconfig.include among
 # them), the scripts they run and the dummy tools that answer for the
