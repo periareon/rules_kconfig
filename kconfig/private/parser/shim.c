@@ -422,7 +422,7 @@ char* kconfig_host_strndup(const char* s, size_t n) {
 
 /* `\r\n` read as `\n`, so that a tree checked out with CRLF line endings
  * (Windows) parses as the same tree with LF; the kernel's lexer would keep
- * the `\r` in a variable's value (`VERSION := $(shell,...)`). */
+ * the `\r` in a variable's value (`VERSION := 7`). */
 static size_t strip_carriage_returns(char* data, size_t len) {
     /* Most files have none; memchr finds the first a word at a time, where
      * the loop below goes a byte at a time. */
@@ -528,14 +528,21 @@ char* kconfig_host_getenv(const char* name) {
     return value;
 }
 
+/* Nothing is run for `$(shell,...)`: every command answers with one word,
+ * which the parser reads as the name of a symbol wherever the output stands
+ * for a value or a condition (`default $(shell,...)`,
+ * `depends on $(shell,...)`), and which marks the symbols defined with a
+ * command (`kconfig_shim_symbol_shell_use`): the repository gives each its
+ * value (`kconfig_shim_symbol_set_default`), in place of its defaults. The
+ * symbol is `y` (see `define_shell_word`), so a condition of a symbol so
+ * decided holds. The word
+ * is not `y` itself, so an `$(error-if,...)` over a command does not fire. */
+static const char SHELL_WORD[] = "__shell__";
+
 FILE* kconfig_host_popen(const char* command, const char* mode) {
+    (void)command;
     (void)mode;
-    size_t len = 0;
-    char* output = kconfig_rust_shell(command, &len);
-    if (output == NULL) {
-        return open_reader("", 0);
-    }
-    return open_reader_owned(output, len);
+    return open_reader(SHELL_WORD, sizeof(SHELL_WORD) - 1);
 }
 
 int kconfig_host_pclose(FILE* stream) { return kconfig_host_fclose(stream); }
@@ -644,6 +651,166 @@ static struct menu* next_menu(struct menu* menu) {
     return menu == &rootmenu ? NULL : menu->next;
 }
 
+/* A default of `value`, which applies where `visible` holds (NULL: always),
+ * after the symbol's own. */
+static void add_default(struct symbol* sym, struct symbol* value,
+                        struct expr* visible) {
+    struct property* prop = calloc(1, sizeof(*prop));
+    prop->type = P_DEFAULT;
+    prop->expr = expr_alloc_symbol(value);
+    prop->visible.expr = visible;
+#ifdef KCONFIG_LEGACY_MENUS
+    prop->sym = sym;
+#endif
+    struct property** end = &sym->prop;
+    while (*end != NULL) {
+        prop->menu = (*end)->menu ? (*end)->menu : prop->menu;
+        end = &(*end)->next;
+    }
+    *end = prop;
+}
+
+/* The word `$(shell,...)` answers with, as a symbol: `y`, without a menu
+ * node, so that it is no symbol of the tree and is never written. */
+static void define_shell_word(void) {
+    struct symbol* sym = sym_find(SHELL_WORD);
+    if (sym == NULL || sym->type != S_UNKNOWN) {
+        return;
+    }
+    sym->type = S_BOOLEAN;
+    add_default(sym, &symbol_yes, NULL);
+}
+
+static bool is_shell_symbol(const struct symbol* sym) {
+    return sym != NULL && sym->name != NULL &&
+           strstr(sym->name, SHELL_WORD) != NULL;
+}
+
+/* Whether the expression has the output of a `$(shell,...)` in it: the
+ * word, or a name or string made with it. */
+static bool expr_uses_shell(const struct expr* e) {
+    if (e == NULL) {
+        return false;
+    }
+    switch (e->type) {
+        case E_OR:
+        case E_AND:
+            return expr_uses_shell(e->left.expr) ||
+                   expr_uses_shell(e->right.expr);
+        case E_NOT:
+            return expr_uses_shell(e->left.expr);
+        case E_SYMBOL:
+            return is_shell_symbol(e->left.sym);
+        case E_EQUAL:
+        case E_UNEQUAL:
+        case E_LTH:
+        case E_LEQ:
+        case E_GTH:
+        case E_GEQ:
+        case E_RANGE:
+            return is_shell_symbol(e->left.sym) ||
+                   is_shell_symbol(e->right.sym);
+#ifdef KCONFIG_LEGACY_MENUS
+        case E_LIST:
+            return expr_uses_shell(e->left.expr) ||
+                   is_shell_symbol(e->right.sym);
+#endif
+        default:
+            return false;
+    }
+}
+
+static int kconfig_shim_symbol_shell_use(struct symbol* sym) {
+    int use = 0;
+    if (expr_uses_shell(sym->dir_dep.expr)) {
+        use |= 2;
+    }
+    for (struct property* prop = sym->prop; prop != NULL; prop = prop->next) {
+        if (expr_uses_shell(prop->expr)) {
+            use |= prop->type == P_DEFAULT ? 1 : 2;
+        }
+        if (expr_uses_shell(prop->visible.expr)) {
+            use |= 2;
+        }
+    }
+    return use;
+}
+
+static void kconfig_shim_symbol_set_default(struct symbol* sym,
+                                            const char* value) {
+    for (struct property* prop = sym->prop; prop != NULL; prop = prop->next) {
+        if (prop->type == P_DEFAULT) {
+            prop->visible.expr = expr_alloc_symbol(&symbol_no);
+        }
+    }
+    struct expr* visible = sym->dir_dep.expr;
+#ifdef KCONFIG_LEGACY_MENUS
+    /* Before the expressions were shared, each owner had its copy. */
+    visible = visible ? expr_copy(visible) : NULL;
+#endif
+    add_default(sym, sym_lookup(value, SYMBOL_CONST), visible);
+    sym_clear_all_valid();
+}
+
+/* The defaults of the symbols `kconfig_shim_symbol_save_defaults` was
+ * called for, as they were: each property and the condition it had. */
+struct saved_default {
+    struct symbol* sym;
+    struct property* prop;
+    struct expr* visible;
+    struct saved_default* next;
+};
+
+static struct saved_default* g_saved_defaults;
+
+static void kconfig_shim_symbol_save_defaults(struct symbol* sym) {
+    for (struct property* prop = sym->prop; prop != NULL; prop = prop->next) {
+        if (prop->type != P_DEFAULT) {
+            continue;
+        }
+        struct saved_default* saved = malloc(sizeof(*saved));
+        saved->sym = sym;
+        saved->prop = prop;
+        saved->visible = prop->visible.expr;
+        saved->next = g_saved_defaults;
+        g_saved_defaults = saved;
+    }
+    /* A symbol without a default is saved as such, so that the ones given
+     * to it since are taken back. */
+    struct saved_default* marker = malloc(sizeof(*marker));
+    marker->sym = sym;
+    marker->prop = NULL;
+    marker->visible = NULL;
+    marker->next = g_saved_defaults;
+    g_saved_defaults = marker;
+}
+
+static void kconfig_shim_restore_defaults(void) {
+    /* The defaults given since the save never apply again... */
+    for (struct saved_default* saved = g_saved_defaults; saved != NULL;
+         saved = saved->next) {
+        if (saved->prop != NULL) {
+            continue;
+        }
+        for (struct property* prop = saved->sym->prop; prop != NULL;
+             prop = prop->next) {
+            if (prop->type == P_DEFAULT) {
+                prop->visible.expr = expr_alloc_symbol(&symbol_no);
+            }
+        }
+    }
+    /* ...and the saved ones apply as they did. */
+    while (g_saved_defaults != NULL) {
+        struct saved_default* saved = g_saved_defaults;
+        g_saved_defaults = saved->next;
+        if (saved->prop != NULL) {
+            saved->prop->visible.expr = saved->visible;
+        }
+        free(saved);
+    }
+    sym_clear_all_valid();
+}
+
 static int kconfig_shim_parse(const char* filename) {
     if (g_parsed) {
         return 3;
@@ -663,6 +830,7 @@ static int kconfig_shim_parse(const char* filename) {
     if (g_failed) {
         return 2;
     }
+    define_shell_word();
     sym_clear_all_valid();
     return 0;
 }
@@ -854,6 +1022,10 @@ const struct kconfig_shim kconfig_shim_vtable = {
     .symbol_user_tri = kconfig_shim_symbol_user_tri,
     .symbol_user_str = kconfig_shim_symbol_user_str,
     .symbol_nodes = kconfig_shim_symbol_nodes,
+    .symbol_shell_use = kconfig_shim_symbol_shell_use,
+    .symbol_set_default = kconfig_shim_symbol_set_default,
+    .symbol_save_defaults = kconfig_shim_symbol_save_defaults,
+    .restore_defaults = kconfig_shim_restore_defaults,
     .menu_filename = kconfig_shim_menu_filename,
     .menu_lineno = kconfig_shim_menu_lineno,
 };

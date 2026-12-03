@@ -100,7 +100,8 @@ the environment or a shell, so the rules read on its behalf: they read the
 source tree ahead, every directory's listing and every `Kconfig*` file, and
 hand it to the module, which asks for what that leaves, files with other
 names and the variables a Kconfig names, in a further round. The rules run
-nothing either: the tree's `$(shell,...)` commands are answered from `shell`
+no command either: a symbol defined with a `$(shell,...)` command takes its
+value from `settings_values`
 (see [The tree's `$(shell,...)` commands](#the-trees-shell-commands)).
 Everything read is recorded as an input of the repository, environment
 variables through `repository_ctx.getenv`, so a repository is reproducible
@@ -219,8 +220,7 @@ tools' `olddefconfig` over the file settles what that shows or hides.
 
 The generated repository includes a `settings/` subpackage with
 `config_setting` targets for every flag. Bool flags produce two targets:
-`CONFIG_<NAME>_Y` (matching `"true"`) and `CONFIG_<NAME>_N` (matching
-`"false"`). Int and string flags produce a target matching their Kconfig
+`CONFIG_<NAME>_Y` and `CONFIG_<NAME>_N`. Int and string flags produce a target matching their Kconfig
 default value (named `CONFIG_<NAME>_<value>`; a character a target name may
 not hold, such as `:`, is `_` in the name, while the value matched is the
 value itself).
@@ -273,23 +273,14 @@ kconfig.repo(
 )
 ```
 
-A symbol whose definition runs `$(shell,...)` takes its value from what
-`shell` answers for the command (see [The tree's `$(shell,...)`
-commands](#the-trees-shell-commands)), one answer for the repository. Where
-a `.config` can set the symbol (it has a prompt whose condition holds) the
-repository rule does not bake that value in as the flag's default: without a
-defaults file the flag's default is the falsey one of its type, and with one
-the symbol must be set there, or the rule fails with an error listing the
-symbols to add. Where no `.config` can set the symbol, as it has no prompt
-or its dependencies are off (the kernel's `CC_IS_GCC` and the compiler
-probes behind it), it takes the value the Kconfig tools calculate, the one
-`rendered.config` shows; `settings_labels` replaces such a symbol with a
-build-time value.
+A symbol defined with a `$(shell,...)` command has the value
+`settings_values` gives it (see [The tree's `$(shell,...)`
+commands](#the-trees-shell-commands)), and where it has a prompt a `.config`
+sets it like any other symbol.
 
 ## The tree's environment variables
 
-A Kconfig tree may read variables with `$(NAME)` or `option env`, and the
-text of its `$(shell,...)` commands is expanded from them. Give the
+A Kconfig tree may read variables with `$(NAME)` or `option env`. Give the
 variables the tree expects with `env`, per repository, so that several
 configurations of one tree can come out of a workspace:
 
@@ -312,37 +303,95 @@ repository's `kconfig_library` carries them, with the version, for
 `menuconfig`. The [upstream example](../../examples/upstream/) generates
 repositories this way and checks them against the trees' own `conf`.
 
+## Fixed values with `settings_values`
+
+A `.config` sets the symbols that have a prompt. `settings_values` gives any
+symbol a value, one without a prompt too, by its `CONFIG_*` name and as a
+`.config` writes the value, without the quotes:
+
+```python
+kconfig.repo(
+    name = "my_kconfig",
+    kconfig = "//:Kconfig",
+    settings_values = {
+        "CONFIG_HAS_FPU": "y",
+        "CONFIG_PAGE_SHIFT": "12",
+    },
+)
+```
+
+The value replaces the symbol's defaults and nothing else: the symbol's
+dependencies still decide whether it has a value, what selects it still
+does, and where it has a prompt a `.config` still sets it. The symbols that
+depend on it are calculated from the value given. A value for a symbol the
+tree does not have, or one the symbol's type cannot have, is an error. The
+values are recorded in the manifest and apply to the `kconfig.overrides`
+layered on the repository.
+
+`settings_labels` is the same for a value only the build knows (see
+[Build-time values with `settings_labels`](#build-time-values-with-settings_labels)).
+See [`examples/settings_values/`](../../examples/settings_values/) for a
+complete working example.
+
 ## The tree's `$(shell,...)` commands
 
-A tree's Kconfig files may run commands while the tree is parsed: the
-kernel's probe the compiler and linker named by `CC` and `LD`, and what
-they answer decides which symbols are visible and selected. The repository
-rule runs none of them. A repository is a function of what it is given, so
-each command's output is given too, with `shell`, by the command as the
-tree expands it, with `$(srctree)` for the tree's directory:
+A tree's Kconfig files may run commands while the tree is parsed, to probe
+the compiler and linker named by `CC` and `LD`:
+
+```text
+config CC_IS_GCC
+    def_bool $(success,test "$(cc-name)" = GCC)
+
+config GCC_VERSION
+    int
+    default $(shell,$(srctree)/scripts/gcc-version.sh $(CC))
+```
+
+The repository rule runs none of them. A repository is a function of what
+it is given, so a symbol defined with a command is given its value instead,
+with `settings_values`:
 
 ```python
 kconfig.repo(
     name = "my_kconfig_arm64",
     kconfig = "@my_tree//:Kconfig",
     env = {"ARCH": "arm64", "SRCARCH": "arm64", "CC": "gcc"},
-    shell = {
-        "$(srctree)/scripts/cc-version.sh gcc": "GCC 130300\n",
-        "{ gcc --version | head -n 1 | grep -q gcc; } >/dev/null 2>&1 && echo \"y\" || echo \"n\"": "y\n",
+    settings_values = {
+        "CONFIG_CC_IS_GCC": "y",
+        "CONFIG_GCC_VERSION": "130300",
     },
 )
 ```
 
-A command with no answer is an error that lists the commands as the tree
-expands them, ready to fill in. A command that embeds another's output
-(the kernel's `set -- $(cc-info) && echo $1`) is asked with `n` in that
-place until the other is answered, so a tree with chains of probes takes a
-few rounds of filling in. The answers are what the tree's own build would
-get, so that the configuration is the one it builds; the kernel's
-`scripts/dummy-tools` answer as a toolchain that supports everything. They
-are recorded in the manifest and apply to the `kconfig.overrides` layered
-on the repository. The [upstream example](../../examples/upstream/) answers
-the kernel's and U-Boot's probes this way.
+That goes for a command anywhere in the definition, in a condition as much
+as in a default:
+
+```text
+config STACKPROTECTOR
+    bool "Stack Protector buffer overflow detection"
+    depends on $(cc-option,-fstack-protector)
+    default y
+```
+
+Here the value given is the symbol's default, `"y"` with a toolchain that
+supports the option and `"n"` with one that does not, and the condition
+then holds: the symbol's other dependencies still apply, and a `.config`
+still sets it. A symbol inside an `if` or a menu whose condition runs a
+command is defined with it too.
+
+A symbol defined with a command and given no value is an error that lists
+every one, with its type and where it is defined, ready to fill in. The
+values are what the tree's own build would calculate, so that the
+configuration is the one it builds. A symbol named in `settings_labels`
+needs no value: where the tree is calculated, a default that is a command's
+output counts as unset (`n`, `0` or empty), unless `settings_values` names
+the symbol as well.
+
+A check the tree makes of the toolchain with `$(error-if,...)` over a
+command decides no symbol, and never fails.
+
+The [upstream example](../../examples/upstream/)
+gives the kernel's and U-Boot's symbols their values this way.
 
 ## Interactive configuration with `menuconfig`
 
@@ -409,17 +458,18 @@ config CLANG_VERSION
     default $(shell,$(srctree)/scripts/clang-version.sh $(CC))
 ```
 
-The repository rule gives such a symbol the value `shell` answers for the
-command, one value for the repository, where the build's toolchain may be
-another. Use `settings_labels` to replace the generated flag with a rule of
-your own that supplies the value during the build:
+The repository rule runs no command, and `settings_values` gives such a symbol
+one value for the repository, where the build's toolchain may be another.
+Use `settings_labels` to replace the generated flag with a rule of your own
+that supplies the value during the build, in place of a value in
+`settings_values`:
 
 ```python
 kconfig.repo(
     name = "my_kconfig",
     kconfig = "//:Kconfig",
     settings_labels = {
-        "//:clang_version": "CONFIG_CLANG_VERSION",
+        "CONFIG_CLANG_VERSION": "//:clang_version",
     },
 )
 ```
@@ -453,14 +503,14 @@ load("@rules_kconfig//kconfig:defs.bzl", "make_variable_setting")
 make_variable_setting(
     name = "cc_path",
     expression = "$(CC)",
-    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+    toolchains = ["@rules_cc//cc:current_cc_toolchain"],
 )
 
 make_variable_setting(
     name = "cc_is_clang",
     equals = "clang",
     expression = "$(C_COMPILER)",
-    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+    toolchains = ["@rules_cc//cc:current_cc_toolchain"],
     type = "bool",
 )
 ```
@@ -468,22 +518,99 @@ make_variable_setting(
 Named in `settings_labels`, these give `CONFIG_CC_VERSION_TEXT` or
 `CONFIG_CC_IS_CLANG` the toolchain Bazel resolved for the build, in
 `config.h` and `select()`, which an ordinary `cc_library` or `rust_library`
-then consumes. A symbol other symbols depend on is a different matter: the
-dependencies were resolved when the repository was generated, with the
-variables of `env` and the answers of `shell`, and a build-time value does
-not re-evaluate them.
+then consumes.
 
 Settings provided via `settings_labels`:
 
 - appear in the generated `config.h` with the correct value,
-- are excluded from `config_setting` generation (they are not flags, so
-  `flag_values` cannot reference them),
+- have `config_setting` targets in `settings/` like any symbol (a bool's
+  `CONFIG_<NAME>_Y` and `CONFIG_<NAME>_N`, the values of `settings_options`
+  otherwise),
 - cannot be set from the command line,
-- are skipped by `kconfig.overrides` transitions — the value always
-  comes from the user-provided rule.
+- are skipped by `kconfig.overrides` transitions: the value always
+  comes from the user-provided rule. A line for one in the overrides'
+  `.config` would change nothing and is an error, unless the symbol is named
+  in `ignored_settings` of the `kconfig.overrides` (for a whole `.config`
+  that sets every symbol).
 
 See [`examples/settings_labels/`](../../examples/settings_labels/) for a
 complete working example including an overrides layer.
+
+### Symbols that depend on a labeled symbol
+
+A symbol calculated from a labeled `bool` or `tristate` follows it at build
+time. With `CONFIG_CC_IS_GCC` labeled as above:
+
+```kconfig
+config HAVE_GCC_PLUGINS
+	def_bool CC_IS_GCC
+
+config INLINE_LIMIT
+	int
+	default 600 if HAVE_GCC_PLUGINS
+	default 100
+```
+
+the repository generates both dependents as a `select()` over the labeled
+setting, with the value the tree calculates for each value it can have:
+
+```python
+kconfig_derived_setting(
+    name = "CONFIG_INLINE_LIMIT",
+    type = "int",
+    value = select({
+        ":kconfig_when.CC_IS_GCC_y": ["600"],
+        ":kconfig_when.CC_IS_GCC_n": ["100"],
+    }),
+)
+```
+
+So `config.h`, `:dot_config` and the `config_setting` targets of `settings/`
+have the values of the toolchain in use, however many symbols lie between,
+and a symbol that depends on several labeled ones selects on all of them.
+Such a symbol is not a flag: it cannot be set from the command line and
+`kconfig.overrides` transitions skip it. The repository's own `defaults`
+still decide it where it has a prompt, within what the labeled symbols
+allow.
+
+A labeled `int`, `hex` or `string` has no list of values to calculate the
+tree for, so the symbols that depend on one keep the value they had when the
+repository was generated, where the labeled symbol counts as unset.
+
+See [`examples/toolchain_settings/`](../../examples/toolchain_settings/) for
+symbols that follow a C++ and a Rust toolchain.
+
+### What labeling a symbol takes away
+
+`settings_labels` is a decision of whoever declares the `kconfig.repo`, and
+it binds everyone who builds on the repository. A labeled symbol, and every
+symbol calculated from a labeled `bool` or `tristate`, is fixed by the
+repository:
+
+- No flag sets it. `--@my_kconfig//:CONFIG_X=...` is an error for a target
+  that is not a build setting.
+- No `kconfig.overrides` changes it. The overrides' transition sets flags,
+  and the repository's targets are the same under it. A `.config` that
+  would have such a symbol otherwise fails when the overrides repository is
+  generated, with the symbols listed: by setting the symbol itself, or by
+  setting a flag the symbol depends on as well, so that the repository's
+  `select()` no longer holds. A line that only repeats what the repository
+  has is an error too, as nothing reads it, unless `ignored_settings` of the
+  `kconfig.overrides` names the symbol.
+- A symbol with a prompt that depends on a labeled one has the answer of
+  the repository's `defaults`, for every consumer.
+
+One case is not caught. A flag given on the command line that a selected
+symbol depends on changes the flag and not the symbol: the `select()` was
+calculated with the flag as the repository's configuration has it.
+
+So label a symbol where the build must decide it (what a compiler is, what
+it supports) and no configuration should, and expect the symbols below it to
+leave the reach of `.config` files. A consumer who needs a different answer
+for one of them cannot get it from an overrides repository; the change
+belongs where the `kconfig.repo` is declared, with its maintainers: another
+`defaults`, a `settings_values` in place of the label, or a second
+repository for the other configuration.
 
 
 ## Overriding configuration on external repositories
@@ -494,8 +621,8 @@ external module. If the source repository was itself created with a
 `.config`, the overrides are stacked on top of those base values. The tree
 is parsed again as the source repository parsed it, from what its manifest
 records: the variables, the `kconfig_version`, the `write_invisible`, and
-what the tree's `$(shell,...)` commands answered, so that the overrides are
-that configuration with other values:
+the `settings_values`, so that the overrides are that configuration with other
+values:
 
 ```python
 kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")
@@ -522,3 +649,9 @@ with_kconfig_overrides(
 Values explicitly set on the command line take precedence over the
 overlay. The overrides repository's `:config` and `:dot_config` are the
 `config.h` and `.config` of the overlaid configuration.
+
+The overrides change flags. A symbol the source repository has a build
+setting for (`settings_labels`), and the symbols calculated from it, are not
+theirs to change, and a `.config` that tries fails when the repository is
+generated; see [What labeling a symbol takes
+away](#what-labeling-a-symbol-takes-away).

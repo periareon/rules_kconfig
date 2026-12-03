@@ -1,0 +1,38 @@
+"""Example: Kconfig symbols that follow the C and Rust toolchains of the build."""
+
+module(
+    name = "rules_kconfig_example_toolchain_settings",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "rules_kconfig", version = "0.0.1")
+bazel_dep(name = "bazel_skylib", version = "1.8.2")
+bazel_dep(name = "rules_cc", version = "0.2.4")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+
+local_path_override(
+    module_name = "rules_kconfig",
+    path = "../..",
+)
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(edition = "2024")
+
+kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")
+
+# The tree asks `$(CC)` and `$(RUSTC)` what they are with $(shell,...),
+# which the repository rule does not run, and the answer is the build's to
+# give: each symbol is a build setting that reads the toolchain Bazel
+# resolved. No `env` names a compiler: the toolchains do. The symbols
+# calculated from the two are generated as `select()`s over those settings,
+# so every one has the value of the toolchains in use.
+kconfig.repo(
+    name = "toolchain_settings_kconfig",
+    defaults = "//:.config",
+    kconfig = "//:Kconfig",
+    settings_labels = {
+        "CONFIG_CC_IS_GCC": "//:cc_is_gcc",
+        "CONFIG_RUSTC_IS_NIGHTLY": "//:rustc_is_nightly",
+    },
+)
+use_repo(kconfig, "toolchain_settings_kconfig")

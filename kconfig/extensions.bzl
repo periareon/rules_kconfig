@@ -29,8 +29,7 @@ _REPO = tag_class(
         "env": attr.string_dict(
             doc = """\
 Environment variables for the Kconfig tree: what `$(NAME)` and `option env`
-read, and so the text of its `$(shell,...)` commands, over the repository
-rule's own environment (`--repo_env`). The kernel's tree reads `ARCH`,
+read, over the repository rule's own environment (`--repo_env`). The kernel's tree reads `ARCH`,
 `SRCARCH`, `CC`, `LD` and others its Makefile exports, so that several
 architectures' repositories can be generated in one workspace.
 """,
@@ -48,10 +47,11 @@ architectures' repositories can be generated in one workspace.
             doc = "The name of the generated repository. Symbols are accessible as `@<name>//:CONFIG_<symbol>`.",
             mandatory = True,
         ),
-        "settings_labels": attr.label_keyed_string_dict(
+        "settings_labels": attr.string_keyed_label_dict(
             doc = """\
-Map of user-provided rule labels to CONFIG_* names they replace. Each label
-must point to a target that provides BuildSettingInfo. Use this for symbols
+Map of `CONFIG_*` names to the labels of user-provided rules that replace the
+generated flags. Each label must point to a target that provides
+BuildSettingInfo, and several names may share one. Use this for symbols
 whose values depend on the build configuration (e.g. toolchain-derived values
 like compiler version).
 """,
@@ -61,15 +61,18 @@ like compiler version).
             doc = "Optional map of CONFIG_* names to lists of string values for generated config_settings.",
             default = {},
         ),
-        "shell": attr.string_dict(
+        "settings_values": attr.string_dict(
             doc = """\
-What the tree's `$(shell,...)` commands answer, by command: the command as
-the tree expands it, with `$(srctree)` for the tree's directory
-(`"$(srctree)/scripts/cc-version.sh gcc": "GCC 130300\\n"`), and the output
-the tree's own build would get. The repository rule runs nothing: a command
-with no answer here is an error that lists the commands, ready to fill in.
-The answers are recorded in the manifest for the overrides layered on the
-repository.
+Map of `CONFIG_*` names to values that replace the symbols' defaults, as a
+`.config` writes them without the quotes (`"CONFIG_CC_IS_GCC": "y"`,
+`"CONFIG_GCC_VERSION": "130300"`). Any symbol may be named, one without a
+prompt too, which a `.config` cannot set; its dependencies still apply, and
+a `.config` still sets one with a prompt. The repository rule runs no
+command, so a symbol defined with a `$(shell,...)`, as a default or in a
+condition (`depends on`, `if`), needs a value here or a build setting in
+`settings_labels`: one with neither is an error that lists them, ready to
+fill in. The values apply to the `kconfig.overrides` layered
+on the repository.
 """,
             default = {},
         ),
@@ -94,6 +97,16 @@ _OVERRIDES = tag_class(
         "config": attr.label(
             doc = ".config file with override values.",
             mandatory = True,
+        ),
+        "ignored_settings": attr.string_list(
+            doc = """\
+The `CONFIG_*` symbols `config` may set to no effect. The overrides cannot
+change a symbol the source repository has a build setting for
+(`settings_labels`), nor one calculated from such a symbol, and a line of
+`config` for one is an error unless the symbol is named here: for a whole
+`.config` as the Kconfig tools write it, which sets every symbol.
+""",
+            default = [],
         ),
         "kconfig": attr.label(
             doc = "Label to the kconfig manifest from the source repository (e.g. `@ext_kconfig//:ext_kconfig`).",
@@ -138,7 +151,7 @@ def _kconfig_impl(module_ctx):
 
     for module in module_ctx.modules:
         for tag in getattr(module.tags, "repo", []):
-            settings_labels = {v: str(k) for k, v in tag.settings_labels.items()}
+            settings_labels = {name: str(label) for name, label in tag.settings_labels.items()}
 
             # Checked here, so that a version this release has no parser for
             # fails as the extension is evaluated.
@@ -153,7 +166,7 @@ def _kconfig_impl(module_ctx):
                 kconfig_version = tag.kconfig_version,
                 settings_labels = settings_labels,
                 settings_options = tag.settings_options,
-                shell = tag.shell,
+                settings_values = tag.settings_values,
                 tools = tools,
                 write_invisible = tag.write_invisible,
                 wasm_module = wasm_module,
@@ -164,6 +177,7 @@ def _kconfig_impl(module_ctx):
                 name = tag.name,
                 kconfig = tag.kconfig,
                 config = tag.config,
+                ignored_settings = tag.ignored_settings,
                 tools = tools,
                 wasm_module = wasm_module,
             )

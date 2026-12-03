@@ -7,8 +7,6 @@ load("@rules_kconfig//kconfig:defs.bzl", "make_variable_setting")
 load("//:defs.bzl", "kconfig_conf_test")
 load(":env.bzl", "linux_env")
 
-exports_files(glob(["configs/*"]))
-
 # The C compiler of the toolchain Bazel resolves for the build, which
 # `settings_labels` in MODULE.bazel makes CONFIG_CC_VERSION_TEXT of
 # @linux_x86, where the repository rule only knew the probes' dummy gcc; the
@@ -16,7 +14,7 @@ exports_files(glob(["configs/*"]))
 make_variable_setting(
     name = "cc_path",
     expression = "$(CC)",
-    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+    toolchains = ["@rules_cc//cc:current_cc_toolchain"],
     visibility = ["//visibility:public"],
 )
 
@@ -35,9 +33,9 @@ make_variable_setting(
         repo = repo,
     )
     for name, repo, arch, defconfig, dot_config in [
-        ("x86_64_defconfig", "@linux_x86_64", "x86", ":configs/x86_64_defconfig", False),
+        ("x86_64_defconfig", "@linux_x86_64", "x86", "@linux_src//:arch/x86/configs/x86_64_defconfig", False),
         ("x86_64_alldefconfig", "@linux_x86", "x86", None, False),
-        ("arm64_defconfig", "@linux_arm64", "arm64", ":configs/arm64_defconfig", True),
+        ("arm64_defconfig", "@linux_arm64", "arm64", "@linux_src//:arch/arm64/configs/defconfig", True),
     ]
 ]
 

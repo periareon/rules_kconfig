@@ -71,6 +71,12 @@ impl Kconfig {
         ffi::shim().diagnostics()
     }
 
+    /// Put back the defaults of every symbol `Symbol::save_defaults` was
+    /// called for.
+    pub fn restore_defaults(&self) {
+        ffi::shim().restore_defaults()
+    }
+
     /// The Kconfig files read, in order.
     pub fn kconfig_filenames(&self) -> Vec<Vec<u8>> {
         ffi::shim().filenames()
@@ -159,6 +165,33 @@ impl Symbol {
     /// write has no value.
     pub fn written(&self) -> bool {
         self.inner.written()
+    }
+
+    /// Whether a default of the symbol takes its value from `$(shell,...)`.
+    /// Nothing runs the command, so the symbol has no value of its own.
+    pub fn default_uses_shell(&self) -> bool {
+        self.inner.shell_use() & 1 != 0
+    }
+
+    /// Whether the definition has a `$(shell,...)` anywhere: in a default,
+    /// or in a condition (`depends on`, `if`, an enclosing menu's).
+    pub fn uses_shell(&self) -> bool {
+        self.inner.shell_use() != 0
+    }
+
+    /// Replace the symbol's defaults with `value`, as a `.config` writes it
+    /// without the quotes; its dependencies still apply.
+    pub fn set_default(&self, value: &[u8]) -> Result<(), String> {
+        let value = CString::new(value).map_err(|_| "a value contains a NUL byte".to_string())?;
+        self.inner.set_default(&value);
+        Ok(())
+    }
+
+    /// Remember the symbol's defaults as they are, so that values can be
+    /// tried on it with `set_default` and `Kconfig::restore_defaults` puts
+    /// them back.
+    pub fn save_defaults(&self) {
+        self.inner.save_defaults()
     }
 
     /// The menu nodes defining the symbol.

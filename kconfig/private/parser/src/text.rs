@@ -1,20 +1,5 @@
 //! Byte-string operations with the semantics of Python's `str` methods, so
-//! that the generators scan sources as the Python backend scanned them.
-
-/// The line boundaries of `str.splitlines`, as UTF-8.
-const LINE_BOUNDARIES: &[&[u8]] = &[
-    b"\r\n",
-    b"\n",
-    b"\r",
-    b"\x0b",
-    b"\x0c",
-    b"\x1c",
-    b"\x1d",
-    b"\x1e",
-    b"\xc2\x85",
-    b"\xe2\x80\xa8",
-    b"\xe2\x80\xa9",
-];
+//! that the generators read values as the Python backend read them.
 
 /// The characters `str.split()` and `str.strip()` treat as whitespace, as
 /// UTF-8.
@@ -54,11 +39,9 @@ fn starts_with_any<'a>(text: &[u8], table: &[&'a [u8]]) -> Option<&'a [u8]> {
     table.iter().copied().find(|item| text.starts_with(item))
 }
 
-/// The entries of `WHITESPACE` and `LINE_BOUNDARIES` that are one ASCII
-/// byte, as a set; the rest begin with a byte in `NON_ASCII_LEADS`. Most
-/// bytes are neither, and settle in one lookup instead of a walk of the
-/// table; the sources are scanned byte by byte, which under the interpreter
-/// Bazel runs the module with made the walk the cost of the scan.
+/// The entries of `WHITESPACE` that are one ASCII byte, as a set; the rest
+/// begin with a byte in `NON_ASCII_LEADS`. Most bytes are neither, and
+/// settle in one lookup instead of a walk of the table.
 const fn byte_set(entries: &[&[u8]]) -> [bool; 128] {
     let mut set = [false; 128];
     let mut i = 0;
@@ -72,7 +55,6 @@ const fn byte_set(entries: &[&[u8]]) -> [bool; 128] {
 }
 
 const ASCII_WHITESPACE: [bool; 128] = byte_set(WHITESPACE);
-const ASCII_LINE_BOUNDARIES: [bool; 128] = byte_set(LINE_BOUNDARIES);
 const NON_ASCII_LEADS: &[u8] = &[0xc2, 0xe1, 0xe2, 0xe3];
 
 /// The whitespace `text` starts with, as `starts_with_any(text, WHITESPACE)`.
@@ -83,36 +65,6 @@ fn whitespace_prefix(text: &[u8]) -> Option<&'static [u8]> {
         Some(&b) if b >= 0x80 && !NON_ASCII_LEADS.contains(&b) => None,
         _ => starts_with_any(text, WHITESPACE),
     }
-}
-
-/// The line boundary `text` starts with, as `starts_with_any(text, LINE_BOUNDARIES)`.
-fn line_boundary_prefix(text: &[u8]) -> Option<&'static [u8]> {
-    match text.first() {
-        None => None,
-        Some(&b) if b < 0x80 && !ASCII_LINE_BOUNDARIES[b as usize] => None,
-        Some(&b) if b >= 0x80 && !NON_ASCII_LEADS.contains(&b) => None,
-        _ => starts_with_any(text, LINE_BOUNDARIES),
-    }
-}
-
-/// `text.splitlines()`.
-pub fn splitlines(text: &[u8]) -> Vec<&[u8]> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < text.len() {
-        if let Some(boundary) = line_boundary_prefix(&text[i..]) {
-            lines.push(&text[start..i]);
-            i += boundary.len();
-            start = i;
-        } else {
-            i += 1;
-        }
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
 }
 
 /// `text.lstrip()`.
@@ -142,124 +94,12 @@ pub fn split_words(text: &[u8]) -> Vec<&[u8]> {
     words
 }
 
-/// The first word of `text.split()`; empty where there is none.
-pub fn first_word(text: &[u8]) -> &[u8] {
-    let rest = lstrip(text);
-    let mut end = 0;
-    while end < rest.len() && whitespace_prefix(&rest[end..]).is_none() {
-        end += 1;
-    }
-    &rest[..end]
-}
-
-/// `text.rstrip("\n")`.
-/// The text with `\r\n` as `\n`, as the shim reads a file: the line ending
-/// a shell on Windows writes is not part of a command's answer.
-pub fn crlf_to_lf(text: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        if text[i] == b'\r' && text.get(i + 1) == Some(&b'\n') {
-            i += 1;
-            continue;
-        }
-        out.push(text[i]);
-        i += 1;
-    }
-    out
-}
-
-/// The text with every `from` as `to`.
-pub fn replace(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    if from.is_empty() {
-        return text.to_vec();
-    }
-    let mut out = Vec::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        if text[i..].starts_with(from) {
-            out.extend_from_slice(to);
-            i += from.len();
-        } else {
-            out.push(text[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
-pub fn rstrip_newlines(text: &[u8]) -> &[u8] {
-    let mut end = text.len();
-    while end > 0 && text[end - 1] == b'\n' {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 /// Whether `text` is `[A-Za-z0-9_-]+`.
 pub fn is_word(text: &[u8]) -> bool {
     !text.is_empty()
         && text
             .iter()
             .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-fn is_name_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-}
-
-/// The names of the macro calls and variable references in `text`, `$(NAME`,
-/// in order: the matches of `\$\(\s*([A-Za-z0-9_-]+)`.
-///
-/// Hand-written rather than a regex crate: those keep capture names in a
-/// `HashMap`, which on wasip1 asks the host for random keys, and the module
-/// may import nothing.
-pub fn macro_references(text: &[u8]) -> Vec<Vec<u8>> {
-    let mut names = Vec::new();
-    let mut i = 0;
-    while i + 1 < text.len() {
-        if text[i] == b'$' && text[i + 1] == b'(' {
-            let mut start = i + 2;
-            while let Some(space) = whitespace_prefix(&text[start..]) {
-                start += space.len();
-            }
-            let mut end = start;
-            while end < text.len() && is_name_byte(text[end]) {
-                end += 1;
-            }
-            if end > start {
-                names.push(text[start..end].to_vec());
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    names
-}
-
-/// A preprocessor variable assignment, `NAME = value`, `NAME := value` or
-/// `NAME += value`, at the start of a line: the name, and the names its value
-/// refers to, as the groups of `^\s*([A-Za-z0-9_-]+)\s*(?::=|\+=|=)(.*)$`.
-pub fn variable_assignment(line: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
-    let rest = lstrip(line);
-    let end = rest
-        .iter()
-        .position(|&b| !is_name_byte(b))
-        .unwrap_or(rest.len());
-    if end == 0 {
-        return None;
-    }
-    let name = rest[..end].to_vec();
-    let after = lstrip(&rest[end..]);
-    let value = if after.starts_with(b":=") || after.starts_with(b"+=") {
-        &after[2..]
-    } else if after.starts_with(b"=") {
-        &after[1..]
-    } else {
-        return None;
-    };
-    Some((name, macro_references(value)))
 }
 
 /// `int(text)`, as a canonical decimal string; None where Python raises.
@@ -310,49 +150,6 @@ pub fn python_int(text: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn replace_every_occurrence() {
-        assert_eq!(
-            replace(b"/t/a /t/b", b"/t", b"$(srctree)"),
-            b"$(srctree)/a $(srctree)/b"
-        );
-        assert_eq!(replace(b"abc", b"", b"x"), b"abc");
-    }
-
-    #[test]
-    fn splits_lines() {
-        assert_eq!(
-            splitlines(b"a\nb\r\nc\rd"),
-            vec![&b"a"[..], b"b", b"c", b"d"]
-        );
-        assert_eq!(splitlines(b"a\n"), vec![&b"a"[..]]);
-        assert_eq!(splitlines(b""), Vec::<&[u8]>::new());
-        assert_eq!(splitlines(b"\n\n"), vec![&b""[..], b""]);
-    }
-
-    #[test]
-    fn finds_references() {
-        assert_eq!(
-            macro_references(b"default $(shell,echo 1) $( FOO) $(x"),
-            vec![b"shell".to_vec(), b"FOO".to_vec(), b"x".to_vec()]
-        );
-        assert_eq!(macro_references(b"$()"), Vec::<Vec<u8>>::new());
-        assert_eq!(macro_references(b"\xff $(A)"), vec![b"A".to_vec()]);
-    }
-
-    #[test]
-    fn matches_assignments() {
-        assert_eq!(
-            variable_assignment(b"  FOO := $(shell,x)"),
-            Some((b"FOO".to_vec(), vec![b"shell".to_vec()]))
-        );
-        assert_eq!(
-            variable_assignment(b"BAR+=1"),
-            Some((b"BAR".to_vec(), vec![]))
-        );
-        assert_eq!(variable_assignment(b"config FOO"), None);
-    }
 
     #[test]
     fn parses_ints() {

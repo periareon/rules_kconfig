@@ -76,7 +76,7 @@ kconfig_savedefconfig(
     ],
     defaults = {
         "CONFIG_ENABLED": "False",
-        "CONFIG_VERSION": "99",
+        "CONFIG_VERSION": "0",
     },
     types = {
 

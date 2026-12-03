@@ -30,7 +30,7 @@ def _generate_with_parser(repository_ctx, backend, kconfig, repo_name):
         kconfig,
         kconfig.dirname,
         env = env,
-        shell = repository_ctx.attr.shell,
+        settings_values = repository_ctx.attr.settings_values,
     )
     request["repo_name"] = repo_name
     request["kconfig_version"] = repository_ctx.attr.kconfig_version
@@ -176,8 +176,7 @@ directly.
         "env": attr.string_dict(
             doc = """\
 Environment variables for the Kconfig tree: what `$(NAME)` and `option env`
-read, and so the text of its `$(shell,...)` commands, over the repository
-rule's own environment (`--repo_env`). The kernel's tree reads `ARCH`,
+read, over the repository rule's own environment (`--repo_env`). The kernel's tree reads `ARCH`,
 `SRCARCH`, `CC`, `LD` and others its Makefile exports, so that several
 architectures' repositories can be generated in one workspace. The variables
 are recorded in the manifest and apply to `kconfig_overrides_repository`
@@ -218,15 +217,18 @@ configuration (e.g. toolchain-derived values like compiler version).
             doc = "Optional map of CONFIG_* names to lists of string values for generated config_settings.",
             default = {},
         ),
-        "shell": attr.string_dict(
+        "settings_values": attr.string_dict(
             doc = """\
-What the tree's `$(shell,...)` commands answer, by command: the command as
-the tree expands it, with `$(srctree)` for the tree's directory
-(`"$(srctree)/scripts/cc-version.sh gcc": "GCC 130300\\n"`), and the output
-the tree's own build would get. The repository rule runs nothing: a command
-with no answer here is an error that lists the commands, ready to fill in.
-The answers are recorded in the manifest for the overrides layered on the
-repository.
+Map of `CONFIG_*` names to values that replace the symbols' defaults, as a
+`.config` writes them without the quotes (`"CONFIG_CC_IS_GCC": "y"`,
+`"CONFIG_GCC_VERSION": "130300"`). Any symbol may be named, one without a
+prompt too, which a `.config` cannot set; its dependencies still apply, and
+a `.config` still sets one with a prompt. The repository rule runs no
+command, so a symbol defined with a `$(shell,...)`, as a default or in a
+condition (`depends on`, `if`), needs a value here or a build setting in
+`settings_labels`: one with neither is an error that lists them, ready to
+fill in. The values are recorded in the manifest and apply
+to `kconfig_overrides_repository` layered on the repository.
 """,
             default = {},
         ),

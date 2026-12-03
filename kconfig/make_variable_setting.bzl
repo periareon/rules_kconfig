@@ -25,7 +25,7 @@ A build setting whose value is a toolchain's "Make" variable, for `settings_labe
 
 The variables come from the targets of the common `toolchains` attribute,
 which provide `TemplateVariableInfo`: Bazel's C++ toolchain
-(`@bazel_tools//tools/cpp:current_cc_toolchain`) has `CC`, `C_COMPILER`,
+(`@rules_cc//cc:current_cc_toolchain`) has `CC`, `C_COMPILER`,
 `LD`, `NM`, `OBJCOPY`, `STRIP` and more, rules_rust's
 (`@rules_rust//rust/toolchain:current_rust_toolchain`) has `RUSTC`,
 `RUSTDOC` and `CARGO`. The value is a string as expanded, an int, or a bool
@@ -35,14 +35,14 @@ that says whether the expansion `equals` a text:
 make_variable_setting(
     name = "cc",
     expression = "$(CC)",
-    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+    toolchains = ["@rules_cc//cc:current_cc_toolchain"],
 )
 
 make_variable_setting(
     name = "cc_is_clang",
     equals = "clang",
     expression = "$(C_COMPILER)",
-    toolchains = ["@bazel_tools//tools/cpp:current_cc_toolchain"],
+    toolchains = ["@rules_cc//cc:current_cc_toolchain"],
     type = "bool",
 )
 ```

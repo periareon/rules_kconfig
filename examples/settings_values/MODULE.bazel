@@ -1,0 +1,45 @@
+"""Example: using settings_values to give Kconfig symbols their values, among them the ones a tree defines with `$(shell,...)` commands."""
+
+module(
+    name = "rules_kconfig_example_settings_values",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "rules_kconfig", version = "0.0.1")
+bazel_dep(name = "rules_cc", version = "0.2.4")
+
+local_path_override(
+    module_name = "rules_kconfig",
+    path = "../..",
+)
+
+kconfig = use_extension("@rules_kconfig//kconfig:extensions.bzl", "kconfig")
+
+# The tree probes `$(CC)` with $(shell,...), and the repository rule runs
+# no command: each symbol defined with one is given its value here, as the
+# tree's own build would calculate it with GCC 13. Without them the
+# repository fails with the list of symbols to add.
+kconfig.repo(
+    name = "settings_values_kconfig",
+    env = {"CC": "gcc"},
+    kconfig = "//:Kconfig",
+    settings_values = {
+        # A default that is a command's output.
+        "CONFIG_CC_HAS_LTO": "y",
+        "CONFIG_GCC_VERSION": "13",
+        # A command in a condition: the value is the symbol's default, and
+        # a `.config` still sets it (see the overrides below).
+        "CONFIG_LTO": "y",
+        # Any symbol may be given a value, one without a prompt too.
+        "CONFIG_PAGE_SHIFT": "16",
+    },
+)
+
+# An overrides repository layered on top, with the same values: its
+# `.config` turns CONFIG_LTO off.
+kconfig.overrides(
+    name = "settings_values_overrides",
+    config = "//:.config",
+    kconfig = "@settings_values_kconfig//:settings_values_kconfig",
+)
+use_repo(kconfig, "settings_values_kconfig", "settings_values_overrides")

@@ -142,9 +142,15 @@ pub struct Request<'a> {
     pub base_config: Option<&'a [u8]>,
     /// `CONFIG_*` names provided by user rules, skipped in transitions.
     pub settings_labels: &'a [(Vec<u8>, Vec<u8>)],
+    /// The values the source repository gave in place of symbols' defaults
+    /// (its manifest's `settings_values`).
+    pub settings_values: &'a [(Vec<u8>, Vec<u8>)],
     /// Whether the source repository writes the invisible symbols too (its
     /// manifest's `write_invisible`); `rendered.config` then does the same.
     pub write_invisible: bool,
+    /// `CONFIG_*` names the `.config` may set to no effect, where any
+    /// other symbol it sets that the overrides cannot change is an error.
+    pub ignored_settings: &'a BTreeSet<Vec<u8>>,
 }
 
 pub struct Outputs {
@@ -166,17 +172,148 @@ fn flag_label(kconfig_repo: &[u8], setting: &Setting) -> Vec<u8> {
     render::concat(&[kconfig_repo, b"//:CONFIG_", &setting.name])
 }
 
+/// The `CONFIG_*` names a `.config` sets, in its order, each once: the
+/// lines `CONFIG_X=...` and `# CONFIG_X is not set`.
+fn names_set(text: &[u8]) -> Vec<Vec<u8>> {
+    let mut seen = BTreeSet::new();
+    let mut names = Vec::new();
+    for line in text.split(|&b| b == b'\n') {
+        let line = line.trim_ascii();
+        let name = match line.strip_prefix(b"# ") {
+            Some(rest) => rest.strip_suffix(b" is not set"),
+            None => line.iter().position(|&b| b == b'=').map(|end| &line[..end]),
+        };
+        if let Some(name) = name
+            && name.starts_with(b"CONFIG_")
+            && seen.insert(name.to_vec())
+        {
+            names.push(name.to_vec());
+        }
+    }
+    names
+}
+
+/// A `.config` line for a symbol that is no flag of the source repository
+/// changes nothing: a build setting gives a labeled symbol its value, and
+/// one that follows labeled symbols has the value the source selects. Such
+/// a line is an error, so that an override is never silently dropped,
+/// unless `ignored` names the symbol.
+fn check_effective(
+    text: &[u8],
+    labeled: &BTreeSet<Vec<u8>>,
+    derivation: &settings::Derivation,
+    ignored: &BTreeSet<Vec<u8>>,
+) -> Result<(), String> {
+    let mut reasons = Vec::new();
+    let mut names = Vec::new();
+    for name in names_set(text) {
+        if ignored.contains(&name) {
+            continue;
+        }
+        let display = String::from_utf8_lossy(&name).into_owned();
+        if labeled.contains(&name) {
+            reasons.push(format!(
+                "  - {display} has its value from a build setting (`settings_labels`)"
+            ));
+        } else if let Some(derived) = derivation.derived.get(&name[b"CONFIG_".len()..]) {
+            let inputs: Vec<String> = derived
+                .inputs
+                .iter()
+                .map(|&i| {
+                    format!(
+                        "CONFIG_{}",
+                        String::from_utf8_lossy(&derivation.inputs[i].name)
+                    )
+                })
+                .collect();
+            reasons.push(format!(
+                "  - {display} follows the build setting of {}",
+                inputs.join(", ")
+            ));
+        } else {
+            continue;
+        }
+        names.push(format!("        \"{display}\","));
+    }
+    if reasons.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "The `.config` of the overrides sets symbols it cannot change:\n{}\n\n\
+         Remove their lines, or name the symbols in `ignored_settings` of the \
+         `kconfig.overrides` where the file sets them all the same (a whole \
+         `.config` as the Kconfig tools write it):\n\n    \
+         ignored_settings = [\n{}\n    ],\n",
+        reasons.join("\n"),
+        names.join("\n")
+    ))
+}
+
+/// The source repository calculated the symbols that follow its labeled
+/// ones for its own configuration, and its targets are the same under the
+/// overrides: a transition sets flags only. So where the overlaid
+/// configuration would have such a symbol follow them another way (the
+/// `.config` sets it, or a flag it also depends on), a build would have
+/// the source's calculation and not this one, which is an error.
+fn check_derivation(
+    base: &settings::Derivation,
+    overlaid: &settings::Derivation,
+) -> Result<(), String> {
+    let names: BTreeSet<&Vec<u8>> = base.derived.keys().chain(overlaid.derived.keys()).collect();
+    let mut changed = Vec::new();
+    for name in names {
+        let (before, after) = (base.derived.get(name), overlaid.derived.get(name));
+        if before == after {
+            continue;
+        }
+        let mut inputs = BTreeSet::new();
+        for derived in before.iter().chain(after.iter()) {
+            for &i in &derived.inputs {
+                inputs.insert(format!(
+                    "CONFIG_{}",
+                    String::from_utf8_lossy(&base.inputs[i].name)
+                ));
+            }
+        }
+        changed.push(format!(
+            "  - CONFIG_{} follows the build setting of {}",
+            String::from_utf8_lossy(name),
+            inputs.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "The `.config` of the overrides changes symbols that follow build settings \
+         (`settings_labels`) of the source repository:\n{}\n\n\
+         The source repository selects the value of such a symbol from those \
+         settings, as its own configuration calculates it, and the overrides' \
+         transition sets flags only: it cannot change that selection, whether \
+         the `.config` sets the symbol or a flag the symbol also depends on. \
+         Leave these as the source repository has them; what they are is \
+         decided where the source repository is declared (its `defaults` and \
+         `settings_labels`).\n",
+        changed.join("\n")
+    ))
+}
+
 /// Parse the tree with the `.config` overlaid and render the overrides
 /// repository, reading through the session's host.
 pub fn generate(request: &Request) -> Result<Outputs, String> {
     let kconfig_path = paths::absolute(request.kconfig);
-    let srctree = paths::absolute(request.srctree);
     let config_path = paths::absolute(request.config);
     let parser_srctree = ffi::with(|session| session.srctree.clone());
 
     let mut kconf = Kconfig::parse(&kconfig_path)?;
+    ffi::complete_round()?;
+    let labeled: BTreeSet<Vec<u8>> = request
+        .settings_labels
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    settings::apply_settings_values(&kconf, request.settings_values, &labeled, &parser_srctree)?;
 
-    let has_base_config = request.base_config.is_some();
     if let Some(base_config) = request.base_config {
         let base_config_path = paths::absolute(base_config);
         let text = ffi::with(|session| session.host.read(&base_config_path))
@@ -186,21 +323,16 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
 
     ffi::complete_round()?;
 
-    let filenames = kconf.kconfig_filenames();
-    let cache = settings::read_source_files(&filenames, &srctree, |path| {
-        ffi::with(|session| session.host.read(path)).ok()
-    });
-    let labeled: BTreeSet<Vec<u8>> = request
-        .settings_labels
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect();
-
-    let original_settings =
-        settings::collect_settings(&kconf, &cache, has_base_config, &labeled, &parser_srctree)?;
+    let original_settings = settings::collect_settings(&kconf);
+    // The symbols that follow labeled ones are no flags of the source
+    // repository either, and keep the values it selects.
+    let derivation = settings::derive_settings(&kconf, &labeled)?;
+    let is_flag = |setting: &Setting| {
+        !labeled.contains(&setting.config_name()) && !derivation.derived.contains_key(&setting.name)
+    };
     let mut original_defaults = BTreeMap::new();
     for setting in &original_settings {
-        if labeled.contains(&setting.config_name()) {
+        if !is_flag(setting) {
             continue;
         }
         original_defaults.insert(
@@ -213,17 +345,18 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
     // the base value rather than falling back to its Kconfig default.
     let text = ffi::with(|session| session.host.read(&config_path))
         .map_err(|e| e.message(&config_path))?;
+    check_effective(&text, &labeled, &derivation, request.ignored_settings)?;
     kconf.load_config(text, false)?;
+    check_derivation(&derivation, &settings::derive_settings(&kconf, &labeled)?)?;
 
-    let override_settings =
-        settings::collect_settings(&kconf, &cache, true, &labeled, &parser_srctree)?;
+    let override_settings = settings::collect_settings(&kconf);
     let override_by_name: BTreeMap<&[u8], &Setting> = override_settings
         .iter()
         .map(|s| (s.name.as_slice(), s))
         .collect();
     let mut overrides = BTreeMap::new();
     for setting in &original_settings {
-        if labeled.contains(&setting.config_name()) {
+        if !is_flag(setting) {
             continue;
         }
         if let Some(override_setting) = override_by_name.get(setting.name.as_slice())
@@ -236,7 +369,7 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
         }
     }
 
-    let attrs = settings_attrs(&override_settings, request.write_invisible);
+    let attrs = settings_attrs(&override_settings, request.write_invisible, &derivation);
     let mut build = BUILD_HEADER.to_vec();
     build.push(b'\n');
     build.extend_from_slice(BUILD_EXPORTS);

@@ -49,6 +49,26 @@ The generated `@simple_kconfig//:config.h` will contain:
 /* #undef CONFIG_LABEL */
 ```
 
+## settings_values
+
+A Kconfig tree that probes its compiler with `$(shell,...)`, as a symbol's
+default and in a symbol's condition. The repository rule runs no command,
+so `kconfig.repo` gives each of those symbols its value with
+`settings_values`, and a symbol that runs no command one too; a
+`kconfig.overrides` on top turns off the symbol a probe gates. `cc_test`s
+check the `config.h` of both.
+
+## toolchain_settings
+
+A Kconfig tree that asks its C and Rust compilers what they are and
+calculates other symbols from the answers. `settings_labels` gives the two
+probe symbols a build setting each, one reading the C++ toolchain
+(`make_variable_setting`) and one the Rust toolchain (a rule of the
+example), and the generated repository has every symbol that depends on
+them as a `select()` over the two. A `cc_test` and a `rust_test` ask their
+own compiler what it is and check `config.h`, `.config` and a `select()` on
+the generated `config_setting`s against it.
+
 ## kconfig_version
 
 A Kconfig tree written in the grammar of the kernel's parser of 4.19, the

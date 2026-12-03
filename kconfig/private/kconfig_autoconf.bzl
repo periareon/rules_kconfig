@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_cc_autoconf//autoconf:cc_autoconf_info.bzl", "CcAutoconfInfo", "encode_result")
+load(":kconfig_derived_setting.bzl", "KconfigDerivedInfo")
 
 def _is_unquoted_value(value):
     """Return True if a string value should be rendered unquoted in C.
@@ -79,6 +80,10 @@ def _kconfig_autoconf_impl(ctx):
         # the command line can give the setting another value, and then it
         # defines as any other.
         if name in unset and str(value) == unset[name]:
+            continue
+
+        # A symbol that follows other settings knows whether it has a value.
+        if KconfigDerivedInfo in setting and not setting[KconfigDerivedInfo].written:
             continue
 
         define = _define(name, value, ctx.attr.types.get(name))

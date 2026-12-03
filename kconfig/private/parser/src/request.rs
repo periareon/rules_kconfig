@@ -26,12 +26,6 @@ pub struct FileInfo {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ShellResult {
-    #[serde(default)]
-    pub stdout: ByteBuf,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct Request {
     #[serde(default)]
     pub command: Option<ByteBuf>,
@@ -48,8 +42,11 @@ pub struct Request {
     /// directory.
     #[serde(default)]
     pub dirs: Map<ByteBuf, Option<Vec<(ByteBuf, bool)>>>,
+    /// `CONFIG_*` names mapped to the values that replace the symbols'
+    /// defaults, among them the ones the tree takes from `$(shell,...)`,
+    /// which nothing runs.
     #[serde(default)]
-    pub shell: Map<ByteBuf, Option<ShellResult>>,
+    pub settings_values: Option<Map<ByteBuf, ByteBuf>>,
 
     /// The kernel release the consumer named (`kconfig_version`), recorded
     /// in the manifest; the parser's own when absent.
@@ -91,6 +88,9 @@ pub struct Request {
     pub base_config: Option<ByteBuf>,
     #[serde(default)]
     pub kconfig_repo: Option<ByteBuf>,
+    /// `CONFIG_*` names the `.config` may set to no effect.
+    #[serde(default)]
+    pub ignored_settings: Option<Vec<ByteBuf>>,
 }
 
 impl Request {
@@ -105,6 +105,10 @@ impl Request {
 
     pub fn kconfig_env(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
         Self::pairs(&self.kconfig_env)
+    }
+
+    pub fn settings_values(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        Self::pairs(&self.settings_values)
     }
 
     fn pairs(map: &Option<Map<ByteBuf, ByteBuf>>) -> Vec<(Vec<u8>, Vec<u8>)> {

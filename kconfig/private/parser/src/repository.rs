@@ -7,7 +7,7 @@ use crate::ffi;
 use crate::json::Value;
 use crate::parser::Kconfig;
 use crate::request::Map;
-use crate::settings::{self, Default, Setting};
+use crate::settings::{self, Default, Derivation, Derived, Setting};
 use crate::{paths, render};
 
 const AUTOCONF_TEMPLATE: &str = r#"load("@rules_kconfig//kconfig/private:kconfig_autoconf.bzl", "kconfig_autoconf")
@@ -104,6 +104,12 @@ _BOOL_FLAGS = [
 {bool_flags}
 ]
 
+# The bool symbols that are no flags: a build setting given for the symbol,
+# or a value selected from such settings. Their values are `y` and `n`.
+_BOOL_SETTINGS = [
+{bool_settings}
+]
+
 _TRISTATE_FLAGS = [
 {tristate_flags}
 ]
@@ -119,9 +125,8 @@ _DEFAULTS = {
 def kconfig_config_settings(*, name, options = {}, visibility = None):
     """Generate config_setting targets for kconfig flags.
 
-    Bool flags produce two config_settings: ``{name}.{CONFIG_*}_Y``
-    (matching ``"true"``) and ``{name}.{CONFIG_*}_N`` (matching
-    ``"false"``).  Tristate flags produce three config_settings:
+    Bool symbols produce two config_settings: ``{name}.{CONFIG_*}_Y``
+    and ``{name}.{CONFIG_*}_N``.  Tristate flags produce three config_settings:
     ``{name}.{CONFIG_*}_Y`` (matching ``"y"``),
     ``{name}.{CONFIG_*}_M`` (matching ``"m"``), and
     ``{name}.{CONFIG_*}_N`` (matching ``"n"``).
@@ -147,6 +152,18 @@ def kconfig_config_settings(*, name, options = {}, visibility = None):
         native.config_setting(
             name = name + "." + flag.name + "_N",
             flag_values = {flag: "false"},
+            visibility = visibility,
+        )
+
+    for flag in _BOOL_SETTINGS:
+        native.config_setting(
+            name = name + "." + flag.name + "_Y",
+            flag_values = {flag: "y"},
+            visibility = visibility,
+        )
+        native.config_setting(
+            name = name + "." + flag.name + "_N",
+            flag_values = {flag: "n"},
             visibility = visibility,
         )
 
@@ -219,6 +236,9 @@ pub struct Request<'a> {
     pub write_invisible: bool,
     /// The variables the `env` attribute gives the tree, for the manifest.
     pub env: &'a [(Vec<u8>, Vec<u8>)],
+    /// `CONFIG_*` names mapped to the values that replace the symbols'
+    /// defaults.
+    pub settings_values: &'a [(Vec<u8>, Vec<u8>)],
     /// The kernel release the consumer named, and the one this parser is
     /// built from, for the manifest.
     pub kconfig_version: &'a [u8],
@@ -278,13 +298,18 @@ pub fn settings_labels(settings: &[Setting], prefix: &[u8], indent: &[u8]) -> Ve
 /// lines of a rule's `types`, and its `unset` attribute whole: the symbols
 /// the configuration gives no value, each with the value its setting has
 /// nonetheless, which the rules leave out while it keeps that value. Only
-/// where there are any, and not when every symbol is written.
+/// where there are any, and not when every symbol is written. The symbols
+/// of `derivation` are not listed: their targets tell the rules.
 pub struct SettingsAttrs {
     pub types: Vec<u8>,
     pub unset: Vec<u8>,
 }
 
-pub fn settings_attrs(settings: &[Setting], write_invisible: bool) -> SettingsAttrs {
+pub fn settings_attrs(
+    settings: &[Setting],
+    write_invisible: bool,
+    derivation: &Derivation,
+) -> SettingsAttrs {
     let types = lines(settings.iter().map(|s| {
         render::concat(&[
             b"        \"CONFIG_",
@@ -297,7 +322,8 @@ pub fn settings_attrs(settings: &[Setting], write_invisible: bool) -> SettingsAt
     let unset_lines = lines(
         settings
             .iter()
-            .filter(|s| !s.written && !write_invisible)
+            // A symbol that follows labeled ones says so itself.
+            .filter(|s| !s.written && !write_invisible && !derivation.derived.contains_key(&s.name))
             .map(|s| {
                 render::concat(&[
                     b"        \"CONFIG_",
@@ -316,7 +342,81 @@ pub fn settings_attrs(settings: &[Setting], write_invisible: bool) -> SettingsAt
     SettingsAttrs { types, unset }
 }
 
-fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) -> Vec<u8> {
+/// The name of the `config_setting` that matches the inputs of `derived`
+/// having the values of `key`: `kconfig_when.CC_IS_GCC_y.RUSTC_IS_NIGHTLY_n`.
+fn condition_name(derivation: &Derivation, derived: &Derived, key: &[usize]) -> Vec<u8> {
+    let mut name = b"kconfig_when".to_vec();
+    for (&input, &value) in derived.inputs.iter().zip(key) {
+        let input = &derivation.inputs[input];
+        name.push(b'.');
+        name.extend_from_slice(&input.name);
+        name.push(b'_');
+        name.extend_from_slice(input.values[value]);
+    }
+    name
+}
+
+/// The `config_setting`s the symbols of `derivation` select on, each once:
+/// the labeled symbols they follow, having one combination of values.
+fn render_conditions(derivation: &Derivation) -> Vec<u8> {
+    let mut conditions = BTreeSet::new();
+    for derived in derivation.derived.values() {
+        for (key, _) in &derived.cases {
+            let mut out = b"config_setting(\n    name = \"".to_vec();
+            out.extend(condition_name(derivation, derived, key));
+            out.extend_from_slice(b"\",\n    flag_values = {\n");
+            for (&input, &value) in derived.inputs.iter().zip(key) {
+                let input = &derivation.inputs[input];
+                out.extend(render::concat(&[
+                    b"        \":CONFIG_",
+                    &input.name,
+                    b"\": \"",
+                    input.values[value],
+                    b"\",\n",
+                ]));
+            }
+            out.extend_from_slice(b"    },\n)\n");
+            conditions.insert(out);
+        }
+    }
+    conditions.into_iter().flatten().collect()
+}
+
+/// A symbol that follows labeled ones, as a target whose value is selected
+/// by theirs. The value is a list: empty where the configuration gives the
+/// symbol none.
+fn render_derived(
+    setting: &Setting,
+    derived: &Derived,
+    derivation: &Derivation,
+    write_invisible: bool,
+) -> Vec<u8> {
+    let mut out = b"kconfig_derived_setting(\n    name = \"CONFIG_".to_vec();
+    out.extend_from_slice(&setting.name);
+    out.extend_from_slice(b"\",\n    type = \"");
+    out.extend_from_slice(setting.kconfig_type.as_bytes());
+    out.extend_from_slice(b"\",\n    value = select({\n");
+    for (key, case) in &derived.cases {
+        out.extend_from_slice(b"        \":");
+        out.extend(condition_name(derivation, derived, key));
+        out.extend_from_slice(b"\": [");
+        if case.written || write_invisible {
+            out.push(b'"');
+            out.extend(render::escape_starlark(&case.value));
+            out.push(b'"');
+        }
+        out.extend_from_slice(b"],\n");
+    }
+    out.extend_from_slice(b"    }),\n    visibility = [\"//visibility:public\"],\n)\n");
+    out
+}
+
+fn render_build_file(
+    settings: &[Setting],
+    root_file: &[u8],
+    request: &Request,
+    derivation: &Derivation,
+) -> Vec<u8> {
     let repo_name = request.repo_name;
     let labels = request.settings_labels;
     let config_ws_path = request.config_ws_path;
@@ -361,7 +461,7 @@ fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) 
     let mut out = Vec::new();
     let needed_rules: BTreeSet<&str> = settings
         .iter()
-        .filter(|s| label_of(s).is_none())
+        .filter(|s| label_of(s).is_none() && !derivation.derived.contains_key(&s.name))
         .map(flag_rule)
         .collect();
     if !needed_rules.is_empty() {
@@ -377,6 +477,9 @@ fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) 
     if !labels.is_empty() {
         out.extend_from_slice(b"load(\"@rules_kconfig//kconfig/private:kconfig_setting_alias.bzl\", \"kconfig_setting_alias\")\n");
     }
+    if !derivation.derived.is_empty() {
+        out.extend_from_slice(b"load(\"@rules_kconfig//kconfig/private:kconfig_derived_setting.bzl\", \"kconfig_derived_setting\")\n");
+    }
     let mut exported = vec![
         repo_name.to_vec(),
         b"kconfig.manifest.json".to_vec(),
@@ -391,7 +494,17 @@ fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) 
     out.extend(exported.join(&b", "[..]));
     out.extend_from_slice(b"])\n");
 
+    out.extend(render_conditions(derivation));
     for setting in settings {
+        if let (None, Some(derived)) = (label_of(setting), derivation.derived.get(&setting.name)) {
+            out.extend(render_derived(
+                setting,
+                derived,
+                derivation,
+                write_invisible,
+            ));
+            continue;
+        }
         match label_of(setting) {
             Some(label) => {
                 out.extend_from_slice(b"kconfig_setting_alias(\n    name = \"CONFIG_");
@@ -427,7 +540,7 @@ fn render_build_file(settings: &[Setting], root_file: &[u8], request: &Request) 
             .filter(|s| s.rule == "tristate_flag")
             .map(|s| render::concat(&[b"        \"CONFIG_", &s.name, b"\": \"tristate\","])),
     );
-    let attrs = settings_attrs(settings, write_invisible);
+    let attrs = settings_attrs(settings, write_invisible, derivation);
     out.extend(render::template(
         AUTOCONF_TEMPLATE,
         &[
@@ -475,30 +588,43 @@ fn render_config_h_in(settings: &[Setting]) -> Vec<u8> {
     out
 }
 
-fn render_settings_bzl(settings: &[Setting], labels: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
-    let flag_settings: Vec<&Setting> = settings
-        .iter()
-        .filter(|s| !labels.iter().any(|(name, _)| *name == s.config_name()))
-        .collect();
-    let label_line = |s: &&Setting| render::concat(&[b"    Label(\"//:CONFIG_", &s.name, b"\"),"]);
+/// `settings.bzl`. A symbol that is no flag, as a build setting was given
+/// for it or it follows such symbols, has no default to offer, and a bool
+/// one has its values as Kconfig spells them.
+fn render_settings_bzl(
+    settings: &[Setting],
+    labels: &[(Vec<u8>, Vec<u8>)],
+    derivation: &Derivation,
+) -> Vec<u8> {
+    let is_flag = |s: &&Setting| {
+        !labels.iter().any(|(name, _)| *name == s.config_name())
+            && !derivation.derived.contains_key(&s.name)
+    };
+    let label_line = |s: &Setting| render::concat(&[b"    Label(\"//:CONFIG_", &s.name, b"\"),"]);
     let bool_lines = lines(
-        flag_settings
+        settings
             .iter()
-            .filter(|s| s.rule == "bool_flag")
+            .filter(|s| s.rule == "bool_flag" && is_flag(s))
+            .map(label_line),
+    );
+    let bool_setting_lines = lines(
+        settings
+            .iter()
+            .filter(|s| s.rule == "bool_flag" && !is_flag(s))
             .map(label_line),
     );
     let tristate_lines = lines(
-        flag_settings
+        settings
             .iter()
             .filter(|s| s.rule == "tristate_flag")
             .map(label_line),
     );
-    let others: Vec<&&Setting> = flag_settings
+    let others: Vec<&Setting> = settings
         .iter()
         .filter(|s| s.rule != "bool_flag" && s.rule != "tristate_flag")
         .collect();
     let other_lines = lines(others.iter().map(|s| label_line(s)));
-    let default_lines = lines(others.iter().map(|s| {
+    let default_lines = lines(others.iter().filter(|s| is_flag(s)).map(|s| {
         render::concat(&[
             b"    \"CONFIG_",
             &s.name,
@@ -511,6 +637,7 @@ fn render_settings_bzl(settings: &[Setting], labels: &[(Vec<u8>, Vec<u8>)]) -> V
         SETTINGS_BZL_TEMPLATE,
         &[
             ("bool_flags", &bool_lines),
+            ("bool_settings", &bool_setting_lines),
             ("tristate_flags", &tristate_lines),
             ("other_flags", &other_lines),
             ("defaults", &default_lines),
@@ -531,16 +658,14 @@ fn object(pairs: &[(Vec<u8>, Vec<u8>)]) -> Value {
 /// The manifest: the root and every Kconfig file, relative to `srctree`,
 /// and what an overrides repository needs to parse the tree again the same
 /// way: the tree's path, so that the files it reads and the paths its
-/// `$(shell,...)` commands name are the same (the repository holds the
-/// Kconfig files only, not the scripts the commands run), the version, the
-/// labeled settings, the tree's variables, what the commands answered and
+/// variables name are the same, the version, the labeled settings, the
+/// tree's variables, the values given in place of symbols' defaults and
 /// whether the invisible symbols are written.
 fn build_manifest(
     filenames: &[Vec<u8>],
     srctree: &[u8],
     request: &Request,
     has_defaults: bool,
-    shell: &[(Vec<u8>, Vec<u8>)],
 ) -> Result<Value, String> {
     let mut files = Vec::new();
     for filename in filenames {
@@ -581,8 +706,8 @@ fn build_manifest(
     if !request.env.is_empty() {
         manifest.push((b"env".to_vec(), object(request.env)));
     }
-    if !shell.is_empty() {
-        manifest.push((b"shell".to_vec(), object(shell)));
+    if !request.settings_values.is_empty() {
+        manifest.push((b"settings_values".to_vec(), object(request.settings_values)));
     }
     if request.write_invisible {
         manifest.push((b"write_invisible".to_vec(), Value::Bool(true)));
@@ -598,6 +723,13 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
     let parser_srctree = ffi::with(|session| session.srctree.clone());
 
     let mut kconf = Kconfig::parse(&kconfig_path)?;
+    ffi::complete_round()?;
+    let labeled: BTreeSet<Vec<u8>> = request
+        .settings_labels
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    settings::apply_settings_values(&kconf, request.settings_values, &labeled, &parser_srctree)?;
 
     let has_defaults = request.defaults.is_some();
     if let Some(defaults) = request.defaults {
@@ -608,21 +740,12 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
     }
 
     ffi::complete_round()?;
-    let shell = ffi::with(|session| session.host.shell_answers(&session.srctree));
 
     let filenames = kconf.kconfig_filenames();
-    let cache = settings::read_source_files(&filenames, &srctree, |path| {
-        ffi::with(|session| session.host.read(path)).ok()
-    });
-    let labeled: BTreeSet<Vec<u8>> = request
-        .settings_labels
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect();
-    let settings =
-        settings::collect_settings(&kconf, &cache, has_defaults, &labeled, &parser_srctree)?;
+    let settings = settings::collect_settings(&kconf);
+    let derivation = settings::derive_settings(&kconf, &labeled)?;
 
-    let manifest = build_manifest(&filenames, &srctree, request, has_defaults, &shell)?;
+    let manifest = build_manifest(&filenames, &srctree, request, has_defaults)?;
     let root = manifest
         .get("root")
         .and_then(Value::as_str)
@@ -659,12 +782,12 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
     let mut manifest_json = manifest.dump_indented(2)?;
     manifest_json.push(b'\n');
     Ok(Outputs {
-        build: render_build_file(&settings, &root, request),
+        build: render_build_file(&settings, &root, request, &derivation),
         manifest,
         manifest_json,
         config_h_in: render_config_h_in(&settings),
         rendered_config,
-        settings_bzl: render_settings_bzl(&settings, request.settings_labels),
+        settings_bzl: render_settings_bzl(&settings, request.settings_labels, &derivation),
         settings_build: render::template(SETTINGS_BUILD_TEMPLATE, &[("options", &options)]),
     })
 }

@@ -10,7 +10,7 @@ base is generated with the parser of the tree's `kconfig_version` (Linux the
 default `6.12`; U-Boot `4.19`, the kernel release its `scripts/kconfig` is a
 copy of; BusyBox `4.19` too, see below), and an overrides repository parses
 the tree again as the base did, from what its manifest records: the tree's
-path and variables, the version, what the `$(shell,...)` probes answered and
+path and variables, the version, the `settings_values` and
 `write_invisible`. For every case the tree's own `scripts/kconfig/conf`,
 built from the tree (with the `bison` and `flex` modules where the tree does
 not ship the generated parser), writes the `.config` of `make <defconfig>`
@@ -57,15 +57,17 @@ repository take them from its manifest.
 
 Linux's and U-Boot's trees probe the compiler and linker with `$(shell,...)`
 as they are parsed. The repository rule runs none of those commands: each
-`kconfig.repo` gives their answers with `shell`, by the command as the tree
-expands it (the tables in MODULE.bazel, a hundred and some for the kernel),
-and the oracle runs the same commands in the tree. For the answers to be the
-same on every host, Linux is configured with its `scripts/dummy-tools`, the
-stand-in toolchain the kernel keeps for `make CROSS_COMPILE=scripts/dummy-tools/`,
-and U-Boot, whose tree has none, with `uboot/dummy-gcc`, a stand-in that
-answers as GCC 13.3 does; the tables are what those answer. A probe the
-tables lack fails the repository with the commands to add, in the tables'
-form, which is how they were filled.
+`kconfig.repo` gives the symbols defined with a probe, as a default or in a
+condition, their values with `settings_values`, by name (the tables in
+MODULE.bazel, some eighty for each architecture of the kernel and eight for
+U-Boot), and the oracle runs the commands in the tree. For the oracle to
+answer the same on every host, Linux is configured with its
+`scripts/dummy-tools`, the stand-in toolchain the kernel keeps for
+`make CROSS_COMPILE=scripts/dummy-tools/`, and U-Boot, whose tree has none,
+with `uboot/dummy-gcc`, a stand-in that answers as GCC 13.3 does; the tables
+are what those make of the symbols. A symbol the tables lack fails the
+repository with the symbols to add, in the tables' form, which is how they
+were filled.
 
 The values a toolchain knows without running anything come from the
 toolchain Bazel resolves for the build: `//linux:cc_path` is a
@@ -75,20 +77,11 @@ toolchain Bazel resolves for the build: `//linux:cc_path` is a
 
 ## The defconfigs
 
-U-Boot's and BusyBox's cases take the defconfigs straight from the tree
+Every case takes its defconfig straight from the tree
 (BusyBox's `configs/` are whole `.config` files of older releases; the
 symbols they name that the tree no longer has are passed over, as `conf`
-passes over them). The Linux
-cases take copies under `linux/configs`, the kernel's own defconfigs with a
-few lines added at the end: the symbols `rules_kconfig` asks a defaults file
-to decide, because they have a prompt and their definition runs the compiler
-(`STACKPROTECTOR`, `STACKPROTECTOR_STRONG`, `CFI_CLANG`, `GCC_PLUGINS`, and
-`X86_X32_ABI` on x86 or the `DEBUG_INFO_COMPRESSED` choice and
-`DEBUG_INFO_SPLIT` on arm64). Without them the repository rule stops with an
-error naming them. The values are the ones the kernel calculates, so the
-configurations are the kernel's. A symbol no `.config` can set, as it has no
-prompt or its dependencies are off, takes the value the kernel calculates
-without being listed.
+passes over them). The Linux cases take the kernel's own
+`arch/x86/configs/x86_64_defconfig` and `arch/arm64/configs/defconfig`.
 
 ## BusyBox
 

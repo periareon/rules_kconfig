@@ -10,8 +10,8 @@
   "kconfig_version": "4.19",
   "parser_version": "4.19",
   "config": "rendered.config",
-  "shell": {
-    "echo 7": "7\n",
-    "echo from-shell": "from-shell\n"
+  "settings_values": {
+    "CONFIG_INDIRECT": "7",
+    "CONFIG_TAINTED": "from-shell"
   }
 }

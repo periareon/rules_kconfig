@@ -8,8 +8,5 @@
   "parser_version": "6.12",
   "settings_labels": {
     "CONFIG_VERSION": "@//:version"
-  },
-  "shell": {
-    "echo 99": "99\n"
   }
 }
