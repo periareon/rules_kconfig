@@ -295,11 +295,13 @@ pub fn settings_labels(settings: &[Setting], prefix: &[u8], indent: &[u8]) -> Ve
 }
 
 /// The attributes `kconfig_autoconf` and `kconfig_config` share, as the
-/// lines of a rule's `types`, and its `unset` attribute whole: the symbols
-/// the configuration gives no value, each with the value its setting has
-/// nonetheless, which the rules leave out while it keeps that value. Only
-/// where there are any, and not when every symbol is written. The symbols
-/// of `derivation` are not listed: their targets tell the rules.
+/// lines of a rule's `types`, and its `unset` and `empty` attributes whole:
+/// the symbols the configuration gives no value, each with the value its
+/// setting has nonetheless, which the rules leave out while it keeps that
+/// value; and the ones it writes without a value, which the rules write so
+/// while the setting keeps its own. Only where there are any, and no
+/// `unset` when every symbol is written. The symbols of `derivation` are
+/// not listed: their targets tell the rules.
 pub struct SettingsAttrs {
     pub types: Vec<u8>,
     pub unset: Vec<u8>,
@@ -334,11 +336,32 @@ pub fn settings_attrs(
                 ])
             }),
     );
-    let unset = if unset_lines.is_empty() {
+    let mut unset = if unset_lines.is_empty() {
         Vec::new()
     } else {
         render::concat(&[b"    unset = {\n", &unset_lines, b"\n    },\n"])
     };
+    let empty_lines = lines(
+        settings
+            .iter()
+            .filter(|s| s.empty && !derivation.derived.contains_key(&s.name))
+            .map(|s| {
+                render::concat(&[
+                    b"        \"CONFIG_",
+                    &s.name,
+                    b"\": \"",
+                    &default_as_string(&s.default),
+                    b"\",",
+                ])
+            }),
+    );
+    if !empty_lines.is_empty() {
+        unset.extend(render::concat(&[
+            b"    empty = {\n",
+            &empty_lines,
+            b"\n    },\n",
+        ]));
+    }
     SettingsAttrs { types, unset }
 }
 
@@ -737,13 +760,15 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
         let text = ffi::with(|session| session.host.read(&defaults_path))
             .map_err(|e| e.message(&defaults_path))?;
         kconf.load_config(text, true)?;
+    } else {
+        kconf.calculate()?;
     }
 
     ffi::complete_round()?;
 
     let filenames = kconf.kconfig_filenames();
     let settings = settings::collect_settings(&kconf);
-    let derivation = settings::derive_settings(&kconf, &labeled)?;
+    let derivation = settings::derive_settings(&mut kconf, &labeled)?;
 
     let manifest = build_manifest(&filenames, &srctree, request, has_defaults)?;
     let root = manifest

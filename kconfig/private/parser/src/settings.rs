@@ -36,6 +36,10 @@ pub struct Setting {
     /// either way, so one they do not write has what the parser calculates,
     /// which is only the seed of its type (`0` for an `int`).
     pub written: bool,
+    /// Whether the configuration writes the symbol without a value
+    /// (`CONFIG_X=`): an `int` nothing gives one, as the kernels before 5.x
+    /// write it. An `int` setting has a number, so this one has `0`.
+    pub empty: bool,
 }
 
 impl Setting {
@@ -232,12 +236,15 @@ pub fn collect_settings(kconf: &Kconfig) -> Vec<Setting> {
         let Some(rule) = rule_of(orig_type) else {
             continue;
         };
+        let value = sym.str_value();
+        let written = kconf.written(&sym);
         settings.push(Setting {
             name: sym.name(),
             rule,
-            default: python_default(&sym.str_value(), rule),
+            default: python_default(&value, rule),
             kconfig_type: kconfig_type_of(orig_type),
-            written: sym.written(),
+            written,
+            empty: written && is_empty_int(orig_type, &value),
         });
     }
     settings
@@ -272,6 +279,8 @@ pub struct Case {
     /// Whether the configuration gives the symbol a value, as
     /// `Setting::written`.
     pub written: bool,
+    /// The value as a `.config` writes it; empty for a written `int`
+    /// without one (`Setting::empty`).
     pub value: Vec<u8>,
 }
 
@@ -282,10 +291,17 @@ pub struct Derivation {
     pub derived: BTreeMap<Vec<u8>, Derived>,
 }
 
-/// A symbol's value as its setting takes it: the text of `python_default`.
-fn value_text(sym: &Symbol, rule: &str) -> Vec<u8> {
+/// Whether `value` is what a written `int` has when nothing gives it one.
+fn is_empty_int(orig_type: i32, value: &[u8]) -> bool {
+    orig_type == parser::INT && value.is_empty()
+}
+
+/// A symbol's value as its setting takes it: the text of `python_default`,
+/// but for a written `int` without a value, which stays empty.
+fn value_text(sym: &Symbol, rule: &str, written: bool) -> Vec<u8> {
     let value = sym.str_value();
     match rule {
+        "int_flag" if written && value.is_empty() => value,
         "int_flag" => text::python_int(&value)
             .unwrap_or_else(|| "0".to_string())
             .into_bytes(),
@@ -296,9 +312,13 @@ fn value_text(sym: &Symbol, rule: &str) -> Vec<u8> {
 /// Find the symbols whose value depends on a labeled `bool` or `tristate`.
 /// A labeled symbol's value is a build setting's, known only to the build,
 /// so the tree is calculated once per combination of the values those
-/// symbols can have, and a symbol whose result differs between two is one
-/// the build has to select. The configuration is as it was afterwards.
-pub fn derive_settings(kconf: &Kconfig, labeled: &BTreeSet<Vec<u8>>) -> Result<Derivation, String> {
+/// symbols can have, each as `conf` would for a tree where they default to
+/// those values, and a symbol whose result differs between two is one the
+/// build has to select. The configuration is as it was afterwards.
+pub fn derive_settings(
+    kconf: &mut Kconfig,
+    labeled: &BTreeSet<Vec<u8>>,
+) -> Result<Derivation, String> {
     // Most repositories label nothing, and walk no symbol for it.
     if labeled.is_empty() {
         return Ok(Derivation::default());
@@ -369,16 +389,23 @@ pub fn derive_settings(kconf: &Kconfig, labeled: &BTreeSet<Vec<u8>>) -> Result<D
                 failure = Some(e);
             }
         }
+        if let Err(e) = kconf.calculate() {
+            failure = Some(e);
+        }
         results.push(
             syms.iter()
-                .map(|(sym, rule)| Case {
-                    written: sym.written(),
-                    value: value_text(sym, rule),
+                .map(|(sym, rule)| {
+                    let written = kconf.written(sym);
+                    Case {
+                        written,
+                        value: value_text(sym, rule, written),
+                    }
                 })
                 .collect(),
         );
     }
     kconf.restore_defaults();
+    kconf.calculate()?;
     if let Some(e) = failure {
         return Err(e);
     }

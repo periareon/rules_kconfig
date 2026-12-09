@@ -3,7 +3,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_shared_l
 load("//kconfig/private:versions.bzl", "PARSER_VERSIONS")
 load("//tools/release:defs.bzl", "release_artifact")
 load(":module.bzl", "MODULE_URL", "TOOL_URLS")
-load(":parser.bzl", "kconfig_parser_test", "kconfig_parsers", "kconfig_shim")
+load(":parser.bzl", "kconfig_parity_test", "kconfig_parser_test", "kconfig_parsers", "kconfig_shim")
 
 # The parser the repository rules run: the Linux kernel's Kconfig parser of
 # each release //kconfig/private:versions.bzl lists (fetched by
@@ -87,6 +87,13 @@ rust_shared_library(
 
 [
     kconfig_parser_test(
+        version = version,
+    )
+    for version in PARSER_VERSIONS
+]
+
+[
+    kconfig_parity_test(
         version = version,
     )
     for version in PARSER_VERSIONS

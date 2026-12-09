@@ -42,7 +42,7 @@ pub struct Shim {
     parse: unsafe extern "C" fn(filename: *const c_char) -> c_int,
     diagnostics: unsafe extern "C" fn(len: *mut usize) -> *const c_char,
     filenames: unsafe extern "C" fn(count: *mut usize) -> *const *const c_char,
-    load_config: unsafe extern "C" fn(text: *const c_char, len: usize) -> c_int,
+    calculate: unsafe extern "C" fn(text: *const c_char, len: usize) -> c_int,
     config_contents: unsafe extern "C" fn(len: *mut usize, write_invisible: c_int) -> *const c_char,
     menu_symbols: unsafe extern "C" fn(count: *mut usize) -> *mut *mut symbol,
     symbol_name: unsafe extern "C" fn(sym: *mut symbol) -> *const c_char,
@@ -50,7 +50,6 @@ pub struct Shim {
     symbol_str_value: unsafe extern "C" fn(sym: *mut symbol) -> *const c_char,
     symbol_has_user_value: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
     symbol_visible: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
-    symbol_written: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
     symbol_user_tri: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
     symbol_user_str: unsafe extern "C" fn(sym: *mut symbol) -> *const c_char,
     symbol_nodes: unsafe extern "C" fn(sym: *mut symbol, count: *mut usize) -> *mut *mut menu,
@@ -165,15 +164,22 @@ impl Shim {
         }
     }
 
-    /// `conf_read` of a `.config` given as text; whether it succeeded.
-    pub fn load_config(&self, text: &[u8]) -> bool {
-        // SAFETY: `text` is `len` readable bytes, and the parser copies what
-        // it keeps during the call.
-        unsafe { (self.load_config)(text.as_ptr().cast(), text.len()) == 0 }
+    /// Calculate the tree as one run of `conf` does: `conf --defconfig` of
+    /// a `.config` given as text, or `conf --alldefconfig` without one;
+    /// whether it succeeded.
+    pub fn calculate(&self, text: Option<&[u8]>) -> bool {
+        let (ptr, len) = match text {
+            Some(text) => (text.as_ptr().cast(), text.len()),
+            None => (std::ptr::null(), 0),
+        };
+        // SAFETY: `ptr` is `len` readable bytes, or NULL, which the parser
+        // takes for no `.config`; it copies what it keeps during the call.
+        unsafe { (self.calculate)(ptr, len) == 0 }
     }
 
-    /// The `.config` `conf_write` writes, without its heading, and with the
-    /// symbols it would leave out when `write_invisible`; None on failure.
+    /// The `.config` `conf_write` writes for the last `calculate`, once per
+    /// `calculate`: without its heading, and with the symbols it would
+    /// leave out when `write_invisible`; None on failure.
     pub fn config_contents(&self, write_invisible: bool) -> Option<Vec<u8>> {
         let mut len = 0usize;
         // SAFETY: `len` is a local for the parser to write; the buffer
@@ -258,14 +264,6 @@ impl Symbol {
     /// condition holds.
     pub fn visible(&self) -> bool {
         self.get(self.shim.symbol_visible) != 0
-    }
-
-    /// Whether the Kconfig tools write the symbol to `.config` and
-    /// `autoconf.h`: it is visible or a default applies. One they do not
-    /// write has no value; `str_value` is the type's seed (`0` for an
-    /// `int`), not a setting.
-    pub fn written(&self) -> bool {
-        self.get(self.shim.symbol_written) != 0
     }
 
     /// The user value of a bool or tristate: 0, 1 or 2.

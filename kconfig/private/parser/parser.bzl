@@ -6,8 +6,9 @@ shim.c over it are compiled with the release's prefix header
 (`kernel/prefix_<id>.h`), which renames every exported name, and reached
 through the table shim.c defines; `parsers.c`, generated here, lists the
 tables for the Rust side, newest first. `kconfig_tool` and `kconfig_wasm`
-are then the one native build and the one module, and `parser_test_<id>`
-runs the native build against the goldens of `testdata/<version>`.
+are then the one native build and the one module, `parser_test_<id>` runs
+the native build against the goldens of `testdata/<version>`, and
+`parity_test_<id>` against the release's own `conf`.
 """
 
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
@@ -122,6 +123,37 @@ def kconfig_parser_test(version):
             "KCONFIG_TOOL": "$(rlocationpath :kconfig_tool)",
             "KCONFIG_VERSION": version,
         },
+        deps = [
+            "@crates//:serde_json",
+            "@rules_rust//rust/runfiles",
+        ],
+    )
+
+def kconfig_parity_test(version):
+    """The native build against the release's own `conf`; see parity_test.rs.
+
+    Args:
+        version: One of `PARSER_VERSIONS`.
+    """
+    conf = "@{}//:conf".format(kernel_kconfig_repository_name(version))
+    rust_test(
+        name = "parity_test_" + version_id(version),
+        size = "small",
+        srcs = ["parity_test.rs"],
+        data = [
+            ":kconfig_tool",
+            conf,
+        ],
+        env = {
+            "KCONFIG_CONF": "$(rlocationpath {})".format(conf),
+            "KCONFIG_TOOL": "$(rlocationpath :kconfig_tool)",
+            "KCONFIG_VERSION": version,
+        },
+        # `conf` is a POSIX program.
+        target_compatible_with = select({
+            "@platforms//os:windows": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
         deps = [
             "@crates//:serde_json",
             "@rules_rust//rust/runfiles",

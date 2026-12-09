@@ -40,6 +40,7 @@ def _line(name, value, kconfig_type):
 
 def _kconfig_config_impl(ctx):
     unset = ctx.attr.unset
+    empty = ctx.attr.empty
     lines = []
     for setting in ctx.attr.settings:
         name = setting.label.name
@@ -58,6 +59,15 @@ def _kconfig_config_impl(ctx):
         kconfig_type = ctx.attr.types.get(name)
         if kconfig_type == None:
             fail("{} has no Kconfig type in `types`".format(name))
+
+        # As `unset`: the generated configuration's view, until the setting
+        # is given another value.
+        if name in empty and str(value) == empty[name]:
+            lines.append("{}=".format(name))
+            continue
+        if KconfigDerivedInfo in setting and setting[KconfigDerivedInfo].empty:
+            lines.append("{}=".format(name))
+            continue
         lines.append(_line(name, value, kconfig_type))
 
     output = ctx.actions.declare_file(ctx.attr.out)
@@ -75,9 +85,14 @@ current value on a line, as the Kconfig tools write it (`CONFIG_X=y`,
 in the menu's order. A generated repository declares it as `:dot_config`.
 A setting in `unset`, a symbol the configuration gives no value, is left
 out as `config.h` leaves it out, unless its flag was given another value.
+One in `empty` is written without a value (`CONFIG_X=`) on the same terms.
 """,
     implementation = _kconfig_config_impl,
     attrs = {
+        "empty": attr.string_dict(
+            doc = "The settings the configuration writes without a value (`CONFIG_X=`), by `CONFIG_*` name, each with the value its setting has nonetheless, as a string (`0`): an `int` nothing gives a value, as the kernels before 5.x write it. Written so while it has that value.",
+            default = {},
+        ),
         "out": attr.string(
             default = ".config",
             doc = "The name of the file written.",
