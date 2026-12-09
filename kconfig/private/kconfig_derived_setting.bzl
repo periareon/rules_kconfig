@@ -5,6 +5,7 @@ load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 KconfigDerivedInfo = provider(
     doc = "A `CONFIG_*` symbol whose value is selected from other settings.",
     fields = {
+        "empty": "bool: Whether the configuration writes the symbol without a value (`CONFIG_X=`): an `int` nothing gives one, in a tree of the kernels before 5.x. Its setting is `0`.",
         "written": "bool: Whether the configuration gives the symbol a value. One without is left out of `config.h` and `.config`.",
     },
 )
@@ -24,15 +25,16 @@ def _kconfig_derived_setting_impl(ctx):
         fail("{}: `value` holds at most one value".format(ctx.label))
     written = len(ctx.attr.value) == 1
     text = ctx.attr.value[0] if written else _EMPTY[kconfig_type]
+    empty = written and kconfig_type == "int" and text == ""
     if kconfig_type == "bool":
         value = text == "y"
     elif kconfig_type == "int":
-        value = int(text)
+        value = 0 if empty else int(text)
     else:
         value = text
     return [
         BuildSettingInfo(value = value),
-        KconfigDerivedInfo(written = written),
+        KconfigDerivedInfo(empty = empty, written = written),
         config_common.FeatureFlagInfo(value = text),
     ]
 

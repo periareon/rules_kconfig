@@ -46,6 +46,10 @@
 #include "expr.h"
 #include "list.h"
 #include "lkc.h"
+#if RULES_KCONFIG_KERNEL_MAJOR >= 5
+/* The table of the symbols, which 4.19 has in lkc.h. */
+#include "internal.h"
+#endif
 #pragma GCC diagnostic pop
 
 #if RULES_KCONFIG_KERNEL_MAJOR < 5
@@ -736,6 +740,12 @@ static int kconfig_shim_symbol_shell_use(struct symbol* sym) {
     return use;
 }
 
+static struct menu** kconfig_shim_symbol_nodes(struct symbol* sym,
+                                               size_t* count);
+
+/* The defaults stop applying, and `value` is one in each of the symbol's
+ * definitions, under the definition's dependencies as `menu_finalize` gives
+ * them to a `default` written there. */
 static void kconfig_shim_symbol_set_default(struct symbol* sym,
                                             const char* value) {
     for (struct property* prop = sym->prop; prop != NULL; prop = prop->next) {
@@ -743,13 +753,23 @@ static void kconfig_shim_symbol_set_default(struct symbol* sym,
             prop->visible.expr = expr_alloc_symbol(&symbol_no);
         }
     }
-    struct expr* visible = sym->dir_dep.expr;
+    struct symbol* constant = sym_lookup(value, SYMBOL_CONST);
+    size_t count = 0;
+    struct menu** nodes = kconfig_shim_symbol_nodes(sym, &count);
+    for (size_t i = 0; i < count; i++) {
+        struct expr* visible = nodes[i]->dep;
 #ifdef KCONFIG_LEGACY_MENUS
-    /* Before the expressions were shared, each owner had its copy. */
-    visible = visible ? expr_copy(visible) : NULL;
+        /* Before the expressions were shared, each owner had its copy,
+         * and a property of a symbol that is no tristate its conditions
+         * as a bool reads them. */
+        visible = visible ? expr_copy(visible) : NULL;
+        if (visible != NULL && sym->type != S_TRISTATE) {
+            visible = expr_trans_bool(visible);
+        }
 #endif
-    add_default(sym, sym_lookup(value, SYMBOL_CONST), visible);
-    sym_clear_all_valid();
+        add_default(sym, constant, visible);
+    }
+    free(nodes);
 }
 
 /* The defaults of the symbols `kconfig_shim_symbol_save_defaults` was
@@ -808,7 +828,6 @@ static void kconfig_shim_restore_defaults(void) {
         }
         free(saved);
     }
-    sym_clear_all_valid();
 }
 
 static int kconfig_shim_parse(const char* filename) {
@@ -831,7 +850,6 @@ static int kconfig_shim_parse(const char* filename) {
         return 2;
     }
     define_shell_word();
-    sym_clear_all_valid();
     return 0;
 }
 
@@ -846,9 +864,118 @@ static const char* const* kconfig_shim_filenames(size_t* count) {
     return (const char* const*)g_filenames.items;
 }
 
-static int kconfig_shim_load_config(const char* text, size_t len) {
-    memfile_set(memfile_create(CONFIG_NAME), text, len);
-    return conf_read(CONFIG_NAME);
+/* -- A calculation, as one run of `conf` --------------------------------------
+ * `conf --defconfig=FILE` and `conf --alldefconfig` read the `.config`,
+ * give the symbols it left out their defaults (`conf_set_all_new_symbols`,
+ * which calculates the tree a second time) and write. What a symbol comes
+ * to depends on that sequence and on the state it starts from: a choice
+ * keeps what the file selected only until its second calculation, and a
+ * choice's member is written by what an earlier calculation made visible.
+ * So every calculation is that sequence from the state the parse left,
+ * which is saved before the first: the values, the flags and what was
+ * visible, per symbol. The properties are not part of it; a default
+ * `symbol_set_default` gave stays. */
+
+struct symbol_state {
+    struct symbol* sym;
+    struct symbol_value curr;
+    struct symbol_value def[S_DEF_COUNT];
+    tristate visible;
+    tristate dir_dep;
+    tristate rev_dep;
+    tristate implied;
+    int flags;
+};
+
+static struct symbol_state* g_states;
+static size_t g_states_len;
+
+/* The kernel's loop over its table of symbols, which this file's warnings
+ * do not hold to: 6.12's compares an `int` with a size. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+static void save_symbol_states(void) {
+    size_t cap = 1024;
+    struct symbol* sym;
+    g_states = malloc(cap * sizeof(*g_states));
+#ifdef KCONFIG_LEGACY_MENUS
+    int i;
+    for_all_symbols(i, sym) {
+#else
+    for_all_symbols(sym) {
+#endif
+        if (g_states_len == cap) {
+            cap *= 2;
+            g_states = realloc(g_states, cap * sizeof(*g_states));
+        }
+        struct symbol_state* state = &g_states[g_states_len++];
+        state->sym = sym;
+        state->curr = sym->curr;
+        memcpy(state->def, sym->def, sizeof(state->def));
+        state->visible = sym->visible;
+        state->dir_dep = sym->dir_dep.tri;
+        state->rev_dep = sym->rev_dep.tri;
+        state->implied = sym->implied.tri;
+        state->flags = sym->flags;
+    }
+}
+#pragma GCC diagnostic pop
+
+static void restore_symbol_states(void) {
+    if (g_states == NULL) {
+        save_symbol_states();
+        return;
+    }
+    for (size_t i = 0; i < g_states_len; i++) {
+        const struct symbol_state* state = &g_states[i];
+        struct symbol* sym = state->sym;
+        /* The text a `.config` gave is the symbol's own copy. */
+        if ((sym->type == S_INT || sym->type == S_HEX ||
+             sym->type == S_STRING) &&
+            sym->def[S_DEF_USER].val != state->def[S_DEF_USER].val) {
+            free(sym->def[S_DEF_USER].val);
+        }
+        memcpy(sym->def, state->def, sizeof(state->def));
+        /* The parser keeps its own copy of the modules symbol's value,
+         * which follows the symbol's when that changes, so the two stay
+         * together. */
+        if (sym != modules_sym) {
+            sym->curr = state->curr;
+        }
+        sym->visible = state->visible;
+        sym->dir_dep.tri = state->dir_dep;
+        sym->rev_dep.tri = state->rev_dep;
+        sym->implied.tri = state->implied;
+        sym->flags = state->flags;
+    }
+#ifndef KCONFIG_LEGACY_MENUS
+    expr_invalidate_all();
+#endif
+}
+
+static int kconfig_shim_calculate(const char* text, size_t len) {
+    restore_symbol_states();
+    if (text != NULL) {
+        memfile_set(memfile_create(CONFIG_NAME), text, len);
+        if (conf_read(CONFIG_NAME) != 0) {
+            return 1;
+        }
+    } else {
+        /* As `conf_parse` leaves it. */
+#ifdef KCONFIG_LEGACY_MENUS
+        sym_set_change_count(1);
+#else
+        conf_set_changed(true);
+#endif
+    }
+#ifdef KCONFIG_LEGACY_MENUS
+    conf_set_all_new_symbols(def_default);
+#else
+    /* `conf_set_all_new_symbols(def_default)` of conf.c, which gives no
+     * symbol a value in this mode. */
+    sym_clear_all_valid();
+#endif
+    return 0;
 }
 
 int kconfig_host_write_invisible = 0;
@@ -947,11 +1074,6 @@ static int kconfig_shim_symbol_visible(struct symbol* sym) {
     return sym->visible != no;
 }
 
-static int kconfig_shim_symbol_written(struct symbol* sym) {
-    sym_calc_value(sym);
-    return (sym->flags & SYMBOL_WRITE) != 0;
-}
-
 static int kconfig_shim_symbol_user_tri(struct symbol* sym) {
     return (int)sym->def[S_DEF_USER].tri;
 }
@@ -1010,7 +1132,7 @@ const struct kconfig_shim kconfig_shim_vtable = {
     .parse = kconfig_shim_parse,
     .diagnostics = kconfig_shim_diagnostics,
     .filenames = kconfig_shim_filenames,
-    .load_config = kconfig_shim_load_config,
+    .calculate = kconfig_shim_calculate,
     .config_contents = kconfig_shim_config_contents,
     .menu_symbols = kconfig_shim_menu_symbols,
     .symbol_name = kconfig_shim_symbol_name,
@@ -1018,7 +1140,6 @@ const struct kconfig_shim kconfig_shim_vtable = {
     .symbol_str_value = kconfig_shim_symbol_str_value,
     .symbol_has_user_value = kconfig_shim_symbol_has_user_value,
     .symbol_visible = kconfig_shim_symbol_visible,
-    .symbol_written = kconfig_shim_symbol_written,
     .symbol_user_tri = kconfig_shim_symbol_user_tri,
     .symbol_user_str = kconfig_shim_symbol_user_str,
     .symbol_nodes = kconfig_shim_symbol_nodes,

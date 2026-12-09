@@ -1,5 +1,5 @@
 """The kernel's Kconfig parser, fetched for the parser builds, per version,
-and its `mconf`, for `menuconfig`.
+its `mconf`, for `menuconfig`, and its `conf`, for the tests.
 
 The parser rules_kconfig ships is the C implementation from Linux
 (`scripts/kconfig`, GPL-2.0), linked behind `kconfig/private/parser/shim.c`
@@ -54,6 +54,19 @@ _MCONF = {
         "kconfig/mconf.c": "27307b1f4d0ca3717ad2e1391e9697d34d9b90e84026a61c0ece22e3f84f6727",
         "kconfig/mnconf-common.c": "0681901f2ccf1188d624407e0321952bff15989f34b6a583ba2fdee6128989a5",
         "kconfig/mnconf-common.h": "8f24b6108b76594bfb50079623885e1e2ab12183fc182a28f6de4c6a8c861d06",
+    },
+}
+
+# `conf` (scripts/kconfig/conf.c), per version: the program whose `.config`
+# a repository's `rendered.config` is, fetched unpatched next to mconf and
+# linked with the same copy of the parser, for the tests that compare the
+# two (parity_test.rs).
+_CONF = {
+    "4.19": {
+        "kconfig/conf.c": "bdb64d33483049cd5d18aa6862826ea6b002d9124dc7e86039639ece5fa9f9da",
+    },
+    "6.12": {
+        "kconfig/conf.c": "264c89377ebee4b03c6efedf4ca587fb4af3263e9c4e6bf363de38d86e07cc80",
     },
 }
 
@@ -133,11 +146,12 @@ def _kernel_kconfig_repository_impl(repository_ctx):
         )
     repository_ctx.patch(kernel.patch, strip = 1)
 
-    # mconf: its own files, and the parser's as released, under menuconfig/.
+    # mconf and conf: their own files, and the parser's as released, under
+    # menuconfig/.
     # lxdialog includes <ncurses.h>, the name ncurses installs as an alias of
     # curses.h; the registry's ncurses provides curses.h alone.
     repository_ctx.file("menuconfig/ncurses.h", "#include <curses.h>\n")
-    for path, sha256 in list(_MCONF[version].items()) + list(kernel.files.items()):
+    for path, sha256 in list(_MCONF[version].items()) + list(_CONF[version].items()) + list(kernel.files.items()):
         output = path[len("kconfig/"):] if path.startswith("kconfig/") else path
         repository_ctx.download(
             url = _URL.format(tag = kernel.tag, path = path),

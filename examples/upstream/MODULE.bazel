@@ -240,6 +240,9 @@ kconfig.repo(
         "SRCARCH": "arm64",
     },
     kconfig = "@linux_src//:Kconfig",
+    # A bool other symbols are calculated from, as a flag of the build (see
+    # linux/BUILD.bazel): the build selects what follows it.
+    settings_labels = {"CONFIG_CC_IS_GCC": "//linux:cc_is_gcc"},
     settings_values = LINUX_SETTINGS_VALUES | LINUX_ARM64_SETTINGS_VALUES,
 )
 

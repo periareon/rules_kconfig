@@ -49,11 +49,16 @@ struct kconfig_shim {
      * where they are under it. */
     const char* const* (*filenames)(size_t* count);
 
-    /* `conf_read` of a `.config` given as text; nonzero on failure. */
-    int (*load_config)(const char* text, size_t len);
+    /* Calculate the tree as one run of `conf` does, from the state the
+     * parse left: `conf --defconfig` of the `.config` given as text, or
+     * `conf --alldefconfig` when `text` is NULL. Everything read of a
+     * symbol afterwards, and `config_contents`, is of that run. Nonzero on
+     * failure. */
+    int (*calculate)(const char* text, size_t len);
 
-    /* The `.config` `conf_write` writes, without its heading, and with the
-     * symbols it would leave out when `write_invisible` is set (see
+    /* The `.config` `conf_write` writes for the last `calculate`, once per
+     * `calculate`: without its heading, and with the symbols it would
+     * leave out when `write_invisible` is set (see
      * `kconfig_host_write_unset`); NULL on failure. */
     const char* (*config_contents)(size_t* len, int write_invisible);
 
@@ -64,18 +69,15 @@ struct kconfig_shim {
     const char* (*symbol_name)(struct symbol* sym);
     /* The type: UNKNOWN 0, BOOL 1, TRISTATE 2, STRING 3, INT 4, HEX 5. */
     int (*symbol_type)(struct symbol* sym);
-    /* The value as `conf` writes it, calculated (`sym_get_string_value`). */
+    /* The value as `conf` writes it, calculated (`sym_get_string_value`).
+     * A symbol `config_contents` leaves out has no value, whatever this
+     * returns. */
     const char* (*symbol_str_value)(struct symbol* sym);
     /* Whether a `.config` set the symbol. */
     int (*symbol_has_user_value)(struct symbol* sym);
     /* Whether a `.config` can set the symbol: it has a prompt whose
      * condition holds (calculated). */
     int (*symbol_visible)(struct symbol* sym);
-    /* Whether the Kconfig tools write the symbol to `.config` and
-     * `autoconf.h`: it is visible or a default applies (calculated). A
-     * symbol they do not write has no value, whatever
-     * `symbol_str_value` returns. */
-    int (*symbol_written)(struct symbol* sym);
     /* The user value of a bool or tristate: 0, 1 or 2. */
     int (*symbol_user_tri)(struct symbol* sym);
     /* The user value of any other type. */
@@ -88,12 +90,14 @@ struct kconfig_shim {
      * is for `symbol_set_default` to decide; a condition then holds. */
     int (*symbol_shell_use)(struct symbol* sym);
     /* Replace the symbol's defaults with `value`, under its dependencies:
-     * `y`, `m` or `n` for a bool or tristate, the text otherwise. */
+     * `y`, `m` or `n` for a bool or tristate, the text otherwise. It
+     * applies from the next `calculate`. */
     void (*symbol_set_default)(struct symbol* sym, const char* value);
     /* Remember the symbol's defaults as they are, for `restore_defaults`
      * to put back after `symbol_set_default` was tried on it. */
     void (*symbol_save_defaults)(struct symbol* sym);
-    /* Put back the defaults of every symbol saved, and forget them. */
+    /* Put back the defaults of every symbol saved, and forget them; they
+     * apply from the next `calculate`. */
     void (*restore_defaults)(void);
 
     const char* (*menu_filename)(struct menu* menu);

@@ -75,6 +75,11 @@ toolchain Bazel resolves for the build: `//linux:cc_path` is a
 `CONFIG_CC_VERSION_TEXT` of `@linux_x86`, which the `config.h` test of the
 `@linux_x86_64` overrides checks: a labeled setting is left to the base. A `cc_library` or `rust_library` sees nothing but the header.
 
+`@linux_arm64` has a `bool` labeled too: `CONFIG_CC_IS_GCC` is the flag
+`//linux:cc_is_gcc`, and the symbols the tree calculates from it are selected
+from the flag in the build. With the flag at the value the probes found,
+`:dot_config` is still what `conf` writes, which the arm64 test compares.
+
 ## The defconfigs
 
 Every case takes its defconfig straight from the tree

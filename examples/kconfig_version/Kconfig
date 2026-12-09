@@ -34,3 +34,9 @@ endchoice
 config NAME
 	string "Name"
 	default "legacy"
+
+config RETRIES
+	int "Retries"
+	---help---
+	  An int nothing gives a value, which the kernel wrote as
+	  `CONFIG_RETRIES=` and defined as nothing until 5.x made it 0.

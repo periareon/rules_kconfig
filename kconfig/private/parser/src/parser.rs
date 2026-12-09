@@ -17,6 +17,10 @@ pub const HEX: i32 = 5;
 pub struct Kconfig {
     /// What `load_config` has loaded so far.
     config_text: Option<Vec<u8>>,
+    /// The `.config` `conf` writes for it, without the heading.
+    contents: Vec<u8>,
+    /// The symbols that `.config` has a line for, by name.
+    written: BTreeSet<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +57,11 @@ impl Kconfig {
     pub fn parse(filename: &[u8]) -> Result<Kconfig, String> {
         let name = c_string(filename)?;
         match ffi::shim().parse(&name) {
-            0 => Ok(Kconfig { config_text: None }),
+            0 => Ok(Kconfig {
+                config_text: None,
+                contents: Vec::new(),
+                written: BTreeSet::new(),
+            }),
             1 => Err(format!(
                 "[Errno 2] No such file or directory: '{}'",
                 String::from_utf8_lossy(filename)
@@ -72,7 +80,7 @@ impl Kconfig {
     }
 
     /// Put back the defaults of every symbol `Symbol::save_defaults` was
-    /// called for.
+    /// called for; `calculate` has the values follow.
     pub fn restore_defaults(&self) {
         ffi::shim().restore_defaults()
     }
@@ -93,9 +101,9 @@ impl Kconfig {
             .collect()
     }
 
-    /// `load_config(text, replace)`: read a `.config`, which resets every
-    /// user value first; with `replace` false the file is read after what was
-    /// loaded before, so that its values override and the rest stay.
+    /// `load_config(text, replace)`: calculate the tree for a `.config`;
+    /// with `replace` false the file is read after what was loaded before,
+    /// so that its values override and the rest stay.
     pub fn load_config(&mut self, text: Vec<u8>, replace: bool) -> Result<(), String> {
         let text = match (&self.config_text, replace) {
             (Some(previous), false) => {
@@ -106,25 +114,85 @@ impl Kconfig {
             }
             _ => text,
         };
-        let loaded = ffi::shim().load_config(&text);
         self.config_text = Some(text);
-        if !loaded {
+        self.calculate()
+    }
+
+    /// Calculate the tree as `conf` does in one run: `conf --defconfig` of
+    /// what `load_config` loaded, or `conf --alldefconfig` when that is
+    /// nothing. The symbols have no value before the first call, and one
+    /// follows whatever changes a symbol's defaults.
+    pub fn calculate(&mut self) -> Result<(), String> {
+        self.contents = Self::run_conf(self.config_text.as_deref(), false)?;
+        self.written = written_names(&self.contents, &config_prefix());
+        Ok(())
+    }
+
+    /// One run of `conf`, and the `.config` it writes.
+    fn run_conf(text: Option<&[u8]>, write_invisible: bool) -> Result<Vec<u8>, String> {
+        if !ffi::shim().calculate(text) {
             return Err("the parser could not read the configuration".to_string());
         }
-        Ok(())
+        ffi::shim()
+            .config_contents(write_invisible)
+            .ok_or_else(|| "the parser could not write the configuration".to_string())
+    }
+
+    /// Whether the Kconfig tools write the symbol to `.config` and
+    /// `autoconf.h`: it is visible or a default applies. One they do not
+    /// write has no value.
+    pub fn written(&self, sym: &Symbol) -> bool {
+        self.written.contains(&sym.name())
     }
 
     /// The `.config` the kernel writes, after `header`; with
     /// `write_invisible`, the symbols it would leave out as well, each in
     /// its place: not set, or the empty value of the type.
     pub fn config_contents(&self, header: &[u8], write_invisible: bool) -> Result<Vec<u8>, String> {
-        let contents = ffi::shim()
-            .config_contents(write_invisible)
-            .ok_or_else(|| "the parser could not write the configuration".to_string())?;
         let mut text = header.to_vec();
-        text.extend(contents);
+        if write_invisible {
+            // The same run again, written the other way.
+            text.extend(Self::run_conf(self.config_text.as_deref(), true)?);
+        } else {
+            text.extend_from_slice(&self.contents);
+        }
         Ok(text)
     }
+}
+
+/// What a symbol's name follows in a `.config`: `CONFIG_`, or the value of
+/// the variable of that name, as `conf` reads it.
+fn config_prefix() -> Vec<u8> {
+    ffi::with(|session| session.getenv(b"CONFIG_")).unwrap_or_else(|| b"CONFIG_".to_vec())
+}
+
+/// The names of the symbols a `.config` as `conf` writes it has a line for:
+/// `CONFIG_FOO=y` or `# CONFIG_FOO is not set`. The title of a menu is a
+/// comment too, on its own between two lines that are only `#`.
+fn written_names(contents: &[u8], prefix: &[u8]) -> BTreeSet<Vec<u8>> {
+    let mut names = BTreeSet::new();
+    // How far into a title's three lines the walk is.
+    let mut title = 0;
+    for line in contents.split(|&byte| byte == b'\n') {
+        match (title, line) {
+            (0, b"#") => title = 1,
+            (1, _) => title = 2,
+            (2, _) => title = 0,
+            _ => {
+                if let Some(rest) = line.strip_prefix(prefix)
+                    && let Some(end) = rest.iter().position(|&byte| byte == b'=')
+                {
+                    names.insert(rest[..end].to_vec());
+                } else if let Some(rest) = line.strip_prefix(b"# ")
+                    && let Some(rest) = rest.strip_prefix(prefix)
+                    && let Some(name) = rest.strip_suffix(b" is not set")
+                {
+                    names.insert(name.to_vec());
+                }
+            }
+        }
+    }
+    names
 }
 
 impl Symbol {
@@ -160,13 +228,6 @@ impl Symbol {
         self.inner.visible()
     }
 
-    /// Whether the Kconfig tools write the symbol to `.config` and
-    /// `autoconf.h`: it is visible or a default applies. One they do not
-    /// write has no value.
-    pub fn written(&self) -> bool {
-        self.inner.written()
-    }
-
     /// Whether a default of the symbol takes its value from `$(shell,...)`.
     /// Nothing runs the command, so the symbol has no value of its own.
     pub fn default_uses_shell(&self) -> bool {
@@ -180,7 +241,8 @@ impl Symbol {
     }
 
     /// Replace the symbol's defaults with `value`, as a `.config` writes it
-    /// without the quotes; its dependencies still apply.
+    /// without the quotes; its dependencies still apply. The values are of
+    /// the tree as it was until `Kconfig::calculate`.
     pub fn set_default(&self, value: &[u8]) -> Result<(), String> {
         let value = CString::new(value).map_err(|_| "a value contains a NUL byte".to_string())?;
         self.inner.set_default(&value);
@@ -204,5 +266,29 @@ impl Symbol {
                 linenr: menu.lineno(),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn written_names_are_the_symbol_lines() {
+        let contents = b"CONFIG_A=y\n# CONFIG_B is not set\n\n#\n# CONFIG_T is not set\n#\n\
+            # CONFIG_C is not set\n#\n# Next\n#\nCONFIG_D=\"x=1\"\n# end of Next\n";
+        let names: Vec<Vec<u8>> = written_names(contents, b"CONFIG_").into_iter().collect();
+        assert_eq!(
+            names,
+            [b"A".to_vec(), b"B".to_vec(), b"C".to_vec(), b"D".to_vec()]
+        );
+    }
+
+    #[test]
+    fn written_names_follow_the_prefix() {
+        let names: Vec<Vec<u8>> = written_names(b"A=1\n# B is not set\n", b"")
+            .into_iter()
+            .collect();
+        assert_eq!(names, [b"A".to_vec(), b"B".to_vec()]);
     }
 }
