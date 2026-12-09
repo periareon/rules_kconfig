@@ -72,7 +72,8 @@ the generated `config_setting`s against it.
 ## kconfig_version
 
 A Kconfig tree written in the grammar of the kernel's parser of 4.19, the
-one U-Boot carries: `option modules`, `---help---` and an `optional` choice.
+one U-Boot carries: `option modules`, `---help---`, an `optional` choice and
+an `int` that is written without a value while nothing gives it one.
 `kconfig.repo` names that release with `kconfig_version = "4.19"`, and the
 tree is parsed and resolved as that release's `conf` would; a `cc_test`
 checks the `config.h`. Without the version the current kernel's parser

@@ -67,6 +67,7 @@ def _kconfig_autoconf_impl(ctx):
     unquoted = []
 
     unset = ctx.attr.unset
+    empty = ctx.attr.empty
     for setting in ctx.attr.settings:
         info = setting[BuildSettingInfo]
         name = setting.label.name
@@ -86,7 +87,10 @@ def _kconfig_autoconf_impl(ctx):
         if KconfigDerivedInfo in setting and not setting[KconfigDerivedInfo].written:
             continue
 
-        define = _define(name, value, ctx.attr.types.get(name))
+        is_empty = (name in empty and str(value) == empty[name]) or (
+            KconfigDerivedInfo in setting and setting[KconfigDerivedInfo].empty
+        )
+        define = (name, "", True) if is_empty else _define(name, value, ctx.attr.types.get(name))
         if define == None:
             continue
         define_name, define_value, is_unquoted = define
@@ -121,6 +125,10 @@ the tools leave out of `autoconf.h` so that `#ifdef` can tell.
 """,
     implementation = _kconfig_autoconf_impl,
     attrs = {
+        "empty": attr.string_dict(
+            doc = "The settings the configuration writes without a value, by `CONFIG_*` name, each with the value its setting has nonetheless, as a string (`0`): an `int` nothing gives a value, which the Kconfig tools of the kernels before 5.x define as nothing (`#define CONFIG_X`). Defined so while it has that value.",
+            default = {},
+        ),
         "settings": attr.label_list(
             doc = "The CONFIG_* build setting targets to read.",
             providers = [BuildSettingInfo],

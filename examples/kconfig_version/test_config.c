@@ -22,4 +22,12 @@
 #error "CONFIG_NAME should be defined"
 #endif
 
+/* Nothing gives CONFIG_RETRIES a value, and the header defines it as
+ * nothing, as `autoconf.h` of 4.19 does: pasted after a 1 it is still 1. */
+#define PASTE_(a, b) a##b
+#define PASTE(a, b) PASTE_(a, b)
+#if !defined(CONFIG_RETRIES) || PASTE(1, CONFIG_RETRIES) != 1
+#error "CONFIG_RETRIES should be defined as nothing"
+#endif
+
 int main(void) { return 0; }

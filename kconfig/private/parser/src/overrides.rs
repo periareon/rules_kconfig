@@ -319,6 +319,8 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
         let text = ffi::with(|session| session.host.read(&base_config_path))
             .map_err(|e| e.message(&base_config_path))?;
         kconf.load_config(text, true)?;
+    } else {
+        kconf.calculate()?;
     }
 
     ffi::complete_round()?;
@@ -326,7 +328,7 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
     let original_settings = settings::collect_settings(&kconf);
     // The symbols that follow labeled ones are no flags of the source
     // repository either, and keep the values it selects.
-    let derivation = settings::derive_settings(&kconf, &labeled)?;
+    let derivation = settings::derive_settings(&mut kconf, &labeled)?;
     let is_flag = |setting: &Setting| {
         !labeled.contains(&setting.config_name()) && !derivation.derived.contains_key(&setting.name)
     };
@@ -347,7 +349,10 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
         .map_err(|e| e.message(&config_path))?;
     check_effective(&text, &labeled, &derivation, request.ignored_settings)?;
     kconf.load_config(text, false)?;
-    check_derivation(&derivation, &settings::derive_settings(&kconf, &labeled)?)?;
+    check_derivation(
+        &derivation,
+        &settings::derive_settings(&mut kconf, &labeled)?,
+    )?;
 
     let override_settings = settings::collect_settings(&kconf);
     let override_by_name: BTreeMap<&[u8], &Setting> = override_settings

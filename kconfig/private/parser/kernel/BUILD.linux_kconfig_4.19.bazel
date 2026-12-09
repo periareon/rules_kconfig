@@ -168,3 +168,19 @@ cc_binary(
         "@ncurses",
     ],
 )
+
+# conf, the program that writes a tree's `.config` (`make defconfig`), over
+# the same parser as released: what a repository's `rendered.config` is
+# compared with (parity_test.rs of rules_kconfig's parser).
+cc_binary(
+    name = "conf",
+    testonly = True,
+    srcs = ["menuconfig/conf.c"],
+    # A POSIX program (unistd.h, getopt.h), as mconf.
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [":mconf_parser"],
+)
