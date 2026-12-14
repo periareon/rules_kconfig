@@ -1691,3 +1691,166 @@ fn overrides_cannot_change_what_follows_a_labeled_symbol() {
     let response = overrides("same.config", "CONFIG_CHOSEN=y\n", json!(["CONFIG_CHOSEN"]));
     assert_eq!(response["status"], "ok");
 }
+
+/// Whether the release has `optional` and tristate choices, which 6.9 to
+/// 6.11 took out of the language.
+fn has_legacy_choices() -> bool {
+    version_tuple() < (6, 9)
+}
+
+const OPTIONAL_CHOICE_TREE: &str = "config TOOL_FLAG\n\tbool\n\tdefault y\n\n\
+    choice\n\tprompt \"Viewport\"\n\toptional\n\n\
+    config VIEW_A\n\tbool \"A\"\n\n\
+    config VIEW_B\n\tbool \"B\"\n\n\
+    endchoice\n\n\
+    config USES_VIEW\n\tbool \"uses a viewport\"\n\tdepends on VIEW_A || VIEW_B\n";
+
+const OPTIONAL_CHOICE_CONFIG: &str =
+    "CONFIG_TOOL_FLAG=y\nCONFIG_VIEW_A=y\n# CONFIG_VIEW_B is not set\nCONFIG_USES_VIEW=y\n";
+
+/// A defaults file selects a member of an optional choice without a line
+/// for the others, and the selection holds however often the tree is
+/// calculated: a labeled symbol the choice has nothing to do with changes
+/// neither the configuration nor what the members are.
+#[test]
+fn a_labeled_symbol_leaves_an_optional_choice_selected() {
+    if !has_legacy_choices() {
+        return;
+    }
+    let tmp = tmp_path("a_labeled_symbol_leaves_an_optional_choice_selected");
+    write_tree(&tmp, &[("Kconfig", OPTIONAL_CHOICE_TREE.to_string())]);
+    let defaults = tmp.join("defaults.config");
+    std::fs::write(&defaults, "CONFIG_VIEW_A=y\nCONFIG_USES_VIEW=y\n").unwrap();
+    for labels in [json!({}), json!({"CONFIG_TOOL_FLAG": "@//:tool_flag"})] {
+        let files = decoded_files(&Host::new().run(repository_request(
+            &tmp.join("Kconfig"),
+            json!({"defaults": host_path(&defaults), "settings_labels": labels}),
+        )));
+        assert_eq!(files["rendered.config"], OPTIONAL_CHOICE_CONFIG, "{labels}");
+        for expected in [
+            "bool_flag(\n    name = \"CONFIG_VIEW_A\",\n    build_setting_default = True,\n",
+            "bool_flag(\n    name = \"CONFIG_USES_VIEW\",\n    build_setting_default = True,\n",
+        ] {
+            assert!(contains(&files, "BUILD.bazel", expected), "{labels}");
+        }
+        assert!(!contains(&files, "BUILD.bazel", "kconfig_derived_setting"));
+    }
+}
+
+/// The same under overrides, which calculate the tree for the source
+/// repository's configuration and again for their own.
+#[test]
+fn overrides_leave_an_optional_choice_selected() {
+    if !has_legacy_choices() {
+        return;
+    }
+    let tmp = tmp_path("overrides_leave_an_optional_choice_selected");
+    write_tree(&tmp, &[("Kconfig", OPTIONAL_CHOICE_TREE.to_string())]);
+    let base = tmp.join("rendered.config");
+    std::fs::write(&base, "CONFIG_TOOL_FLAG=y\n").unwrap();
+    let config = tmp.join("override.config");
+    std::fs::write(&config, "CONFIG_VIEW_A=y\nCONFIG_USES_VIEW=y\n").unwrap();
+    let files = decoded_files(&Host::new().run(request(
+        "overrides",
+        &tmp.join("Kconfig"),
+        Some(&tmp),
+        json!({
+            "config": host_path(&config),
+            "base_config": host_path(&base),
+            "kconfig_repo": "@@ext+",
+            "config_ws_path": "override.config",
+            "settings_labels": {"CONFIG_TOOL_FLAG": "@//:tool_flag"},
+        }),
+    )));
+    assert_eq!(files["rendered.config"], OPTIONAL_CHOICE_CONFIG);
+    assert!(contains(
+        &files,
+        "defs.bzl",
+        "\"@@ext+//:CONFIG_VIEW_A\": True"
+    ));
+}
+
+/// The configuration is the one `conf --defconfig` writes, which gives the
+/// symbols a defaults file left out their values after reading it and
+/// calculates the tree again: a tristate choice a file sets two members of,
+/// one to `y`, comes out with that member alone.
+#[test]
+fn a_configuration_is_calculated_as_conf_does() {
+    if !has_legacy_choices() {
+        return;
+    }
+    let tmp = tmp_path("a_configuration_is_calculated_as_conf_does");
+    let kconfig = "config MODULES\n\tbool\n\toption modules\n\tdefault y\n\n\
+        choice\n\ttristate \"Pick\"\n\n\
+        config FIRST\n\ttristate \"first\"\n\n\
+        config SECOND\n\ttristate \"second\"\n\n\
+        endchoice\n";
+    write_tree(&tmp, &[("Kconfig", kconfig.to_string())]);
+    let defaults = tmp.join("defaults.config");
+    std::fs::write(&defaults, "CONFIG_FIRST=y\nCONFIG_SECOND=m\n").unwrap();
+    let files = decoded_files(&Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"defaults": host_path(&defaults)}),
+    )));
+    assert_eq!(
+        files["rendered.config"],
+        "CONFIG_MODULES=y\nCONFIG_FIRST=y\n# CONFIG_SECOND is not set\n"
+    );
+}
+
+/// A value replaces the defaults in each of a symbol's definitions, under
+/// that definition's dependencies, as a `default` written there would
+/// apply: the first definition has none, so the value holds.
+#[test]
+fn a_value_applies_in_every_definition() {
+    let tmp = tmp_path("a_value_applies_in_every_definition");
+    let kconfig = "config GATE\n\tbool\n\n\
+        config TWICE\n\tint\n\tdefault 1\n\n\
+        config TWICE\n\tint\n\tdefault 2\n\tdepends on GATE\n";
+    write_tree(&tmp, &[("Kconfig", kconfig.to_string())]);
+    let files = decoded_files(&Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {"CONFIG_TWICE": "7"}}),
+    )));
+    assert_eq!(files["rendered.config"], "CONFIG_TWICE=7\n");
+}
+
+/// An `int` nothing gives a value is written without one by the kernels
+/// before 5.x (`CONFIG_PLAIN=`), where the later ones write `0`. Its
+/// setting is `0` either way, so the repository lists it as `empty`, and a
+/// symbol that follows a labeled one has the empty value in its `select()`.
+#[test]
+fn an_int_without_a_value_is_written_empty() {
+    let tmp = tmp_path("an_int_without_a_value_is_written_empty");
+    let kconfig = "config GATE\n\tbool\n\tdefault y\n\n\
+        config PLAIN\n\tint \"Plain\"\n\n\
+        config GATED\n\tint \"Gated\"\n\tdepends on GATE\n";
+    write_tree(&tmp, &[("Kconfig", kconfig.to_string())]);
+    let files = decoded_files(&Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_labels": {"CONFIG_GATE": "@//:gate"}}),
+    )));
+    let empty = "    empty = {\n        \"CONFIG_PLAIN\": \"0\",\n    },\n";
+    let (rendered, gated) = if version_tuple() < (5, 0) {
+        ("CONFIG_GATE=y\nCONFIG_PLAIN=\nCONFIG_GATED=\n", "[\"\"]")
+    } else {
+        ("CONFIG_GATE=y\nCONFIG_PLAIN=0\nCONFIG_GATED=0\n", "[\"0\"]")
+    };
+    assert_eq!(files["rendered.config"], rendered);
+    assert_eq!(
+        contains(&files, "BUILD.bazel", empty),
+        version_tuple() < (5, 0)
+    );
+    assert!(contains(
+        &files,
+        "BUILD.bazel",
+        "int_flag(\n    name = \"CONFIG_PLAIN\",\n    build_setting_default = 0,\n"
+    ));
+    assert!(contains(
+        &files,
+        "BUILD.bazel",
+        &format!(
+            "    name = \"CONFIG_GATED\",\n    type = \"int\",\n    value = select({{\n        \":kconfig_when.GATE_y\": {gated},\n        \":kconfig_when.GATE_n\": [],\n    }}),\n"
+        )
+    ));
+}

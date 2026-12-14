@@ -197,6 +197,11 @@ is left undefined. So is a symbol the configuration gives no value because its
 type, but `config.h` leaves it out so that `#ifdef` tells it apart from one
 set to `0` or `""`, as the kernel's headers expect.
 
+A tree of a kernel before 5.x writes an `int` that nothing gives a value
+without one, `CONFIG_<name>=`, and defines it as nothing. Its flag is `0`,
+and while it keeps that value `rendered.config`, `:dot_config` and `config.h`
+have the symbol as those tools write it.
+
 Some trees' sources expect a `CONFIG_<name>` for every symbol instead.
 `write_invisible = True` on `kconfig.repo` writes every symbol, as BusyBox's
 `conf` does: one the configuration gives no value goes to `rendered.config`,
