@@ -308,6 +308,10 @@ is left undefined. So is a symbol the configuration gives no value because its
 <code>depends on</code> is unmet: its flag still exists, with the falsey default of its
 type, but <code>config.h</code> leaves it out so that <code>#ifdef</code> tells it apart from one
 set to <code>0</code> or <code>""</code>, as the kernel's headers expect.</p>
+<p>A tree of a kernel before 5.x writes an <code>int</code> that nothing gives a value
+without one, <code>CONFIG_&lt;name&gt;=</code>, and defines it as nothing. Its flag is <code>0</code>,
+and while it keeps that value <code>rendered.config</code>, <code>:dot_config</code> and <code>config.h</code>
+have the symbol as those tools write it.</p>
 <p>Some trees' sources expect a <code>CONFIG_&lt;name&gt;</code> for every symbol instead.
 <code>write_invisible = True</code> on <code>kconfig.repo</code> writes every symbol, as BusyBox's
 <code>conf</code> does: one the configuration gives no value goes to <code>rendered.config</code>,
