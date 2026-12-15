@@ -10,6 +10,30 @@
 struct symbol;
 struct menu;
 
+/* How a symbol's definition uses another (`kconfig_shim.symbol_refs`). */
+enum kconfig_ref_op {
+    /* As a condition, or the value of a bool or tristate. */
+    KCONFIG_REF_OPERAND = 0,
+    /* For its value: the default of an int, hex or string, or a bound of
+     * a range. */
+    KCONFIG_REF_VALUE = 1,
+    /* `left` compared with `right`. */
+    KCONFIG_REF_EQUAL = 2,
+    KCONFIG_REF_UNEQUAL = 3,
+    KCONFIG_REF_LTH = 4,
+    KCONFIG_REF_LEQ = 5,
+    KCONFIG_REF_GTH = 6,
+    KCONFIG_REF_GEQ = 7,
+};
+
+struct kconfig_ref {
+    struct symbol* left;
+    /* The other side of a comparison, or NULL. */
+    struct symbol* right;
+    /* An `enum kconfig_ref_op`. */
+    int op;
+};
+
 /* -- Provided by Rust --------------------------------------------------------
  *
  * The host of the round protocol: files, directories and the environment
@@ -89,6 +113,28 @@ struct kconfig_shim {
      * 2 when a condition (`depends on`, `if`) does. Either way the symbol
      * is for `symbol_set_default` to decide; a condition then holds. */
     int (*symbol_shell_use)(struct symbol* sym);
+    /* Every symbol the definition is calculated from, constants included:
+     * its dependencies, the symbols that select or imply it, its prompts'
+     * and defaults' conditions and values, its ranges, its choice (or, of
+     * a choice, its members) and the modules symbol of a tristate. A
+     * default `symbol_set_default` replaced is not one. `free` the array. */
+    struct kconfig_ref* (*symbol_refs)(struct symbol* sym, size_t* count);
+    /* `symbol_refs` as the tree was last calculated, of the varying
+     * symbols only and only where the definition turns on them: a term
+     * that is `n` or `y` whatever they are (`n && X`, `y || X`) has none,
+     * nor does a property whose condition never holds. Without one, the
+     * symbol is what it was calculated to be whatever the varying symbols
+     * are. `free` the array. */
+    struct kconfig_ref* (*symbol_live_refs)(struct symbol* sym, size_t* count);
+    /* Add the symbol to the varying ones: its value is not the tree's to
+     * know, a build setting's or calculated from one. */
+    void (*symbol_set_varying)(struct symbol* sym);
+    /* No symbol is varying. */
+    void (*clear_varying)(void);
+    /* Whether the symbol is a constant, whose name is its value: a quoted
+     * text of an expression, `y`, `m`, `n`, or a word no `config` defines
+     * (a number). */
+    int (*symbol_is_const)(struct symbol* sym);
     /* Replace the symbol's defaults with `value`, under its dependencies:
      * `y`, `m` or `n` for a bool or tristate, the text otherwise. It
      * applies from the next `calculate`. */

@@ -7,7 +7,7 @@ use crate::ffi;
 use crate::json::Value;
 use crate::parser::Kconfig;
 use crate::request::Map;
-use crate::settings::{self, Default, Derivation, Derived, Setting};
+use crate::settings::{self, Default, Derivation, Derived, Dim, Domain, Input, Setting};
 use crate::{paths, render};
 
 const AUTOCONF_TEMPLATE: &str = r#"load("@rules_kconfig//kconfig/private:kconfig_autoconf.bzl", "kconfig_autoconf")
@@ -365,38 +365,117 @@ pub fn settings_attrs(
     SettingsAttrs { types, unset }
 }
 
+/// The name of the target that says whether a number input is at least
+/// `cut`: `kconfig_at_least.GCC_VERSION.110000`.
+fn threshold_name(input: &Input, cut: i64) -> Vec<u8> {
+    render::concat(&[
+        b"kconfig_at_least.",
+        &input.name,
+        b".",
+        cut.to_string().as_bytes(),
+    ])
+}
+
+/// What a `config_setting` asks of the build for `dim` to be in case
+/// `value`: the targets by name, each with the value it has to have. A
+/// `bool` or `tristate` input is its own target; a range of a number is at
+/// least its lower cut and not at least its upper one.
+fn requirements(derivation: &Derivation, dim: &Dim, value: usize) -> Vec<(Vec<u8>, &'static [u8])> {
+    let input = &derivation.inputs[dim.input];
+    match &input.domain {
+        Domain::Values(values) => vec![(render::concat(&[b"CONFIG_", &input.name]), values[value])],
+        Domain::Number { .. } => {
+            let mut wanted: Vec<(Vec<u8>, &'static [u8])> = Vec::new();
+            if value > 0 {
+                wanted.push((threshold_name(input, dim.cuts[value - 1]), b"y"));
+            }
+            if value < dim.cuts.len() {
+                wanted.push((threshold_name(input, dim.cuts[value]), b"n"));
+            }
+            wanted
+        }
+    }
+}
+
 /// The name of the `config_setting` that matches the inputs of `derived`
-/// having the values of `key`: `kconfig_when.CC_IS_GCC_y.RUSTC_IS_NIGHTLY_n`.
+/// being as `key` says:
+/// `kconfig_when.CC_IS_GCC_y.GCC_VERSION_ge_110000_lt_120000`.
 fn condition_name(derivation: &Derivation, derived: &Derived, key: &[usize]) -> Vec<u8> {
     let mut name = b"kconfig_when".to_vec();
-    for (&input, &value) in derived.inputs.iter().zip(key) {
-        let input = &derivation.inputs[input];
+    for (dim, &value) in derived.dims.iter().zip(key) {
+        let input = &derivation.inputs[dim.input];
         name.push(b'.');
         name.extend_from_slice(&input.name);
-        name.push(b'_');
-        name.extend_from_slice(input.values[value]);
+        match &input.domain {
+            Domain::Values(values) => {
+                name.push(b'_');
+                name.extend_from_slice(values[value]);
+            }
+            Domain::Number { .. } => {
+                if value > 0 {
+                    name.extend_from_slice(b"_ge_");
+                    name.extend_from_slice(dim.cuts[value - 1].to_string().as_bytes());
+                }
+                if value < dim.cuts.len() {
+                    name.extend_from_slice(b"_lt_");
+                    name.extend_from_slice(dim.cuts[value].to_string().as_bytes());
+                }
+            }
+        }
     }
     name
 }
 
+/// The targets the `config_setting`s of `derivation` read a number input
+/// through, each once: whether the input is at least a cut.
+fn render_thresholds(derivation: &Derivation) -> Vec<u8> {
+    let mut thresholds = BTreeSet::new();
+    for derived in derivation.derived.values() {
+        for dim in &derived.dims {
+            let input = &derivation.inputs[dim.input];
+            for &cut in &dim.cuts {
+                thresholds.insert(render::concat(&[
+                    b"kconfig_threshold_setting(\n    name = \"",
+                    &threshold_name(input, cut),
+                    b"\",\n    at_least = \"",
+                    cut.to_string().as_bytes(),
+                    if input.domain == (Domain::Number { hex: true }) {
+                        b"\",\n    hex = True" as &[u8]
+                    } else {
+                        b"\""
+                    },
+                    b",\n    setting = \":CONFIG_",
+                    &input.name,
+                    b"\",\n)\n",
+                ]));
+            }
+        }
+    }
+    thresholds.into_iter().flatten().collect()
+}
+
 /// The `config_setting`s the symbols of `derivation` select on, each once:
-/// the labeled symbols they follow, having one combination of values.
+/// the labeled symbols they follow, in one combination of cases.
 fn render_conditions(derivation: &Derivation) -> Vec<u8> {
     let mut conditions = BTreeSet::new();
     for derived in derivation.derived.values() {
+        if derived.dims.is_empty() {
+            continue;
+        }
         for (key, _) in &derived.cases {
             let mut out = b"config_setting(\n    name = \"".to_vec();
             out.extend(condition_name(derivation, derived, key));
             out.extend_from_slice(b"\",\n    flag_values = {\n");
-            for (&input, &value) in derived.inputs.iter().zip(key) {
-                let input = &derivation.inputs[input];
-                out.extend(render::concat(&[
-                    b"        \":CONFIG_",
-                    &input.name,
-                    b"\": \"",
-                    input.values[value],
-                    b"\",\n",
-                ]));
+            for (dim, &value) in derived.dims.iter().zip(key) {
+                for (target, wanted) in requirements(derivation, dim, value) {
+                    out.extend(render::concat(&[
+                        b"        \":",
+                        &target,
+                        b"\": \"",
+                        wanted,
+                        b"\",\n",
+                    ]));
+                }
             }
             out.extend_from_slice(b"    },\n)\n");
             conditions.insert(out);
@@ -418,19 +497,33 @@ fn render_derived(
     out.extend_from_slice(&setting.name);
     out.extend_from_slice(b"\",\n    type = \"");
     out.extend_from_slice(setting.kconfig_type.as_bytes());
-    out.extend_from_slice(b"\",\n    value = select({\n");
-    for (key, case) in &derived.cases {
-        out.extend_from_slice(b"        \":");
-        out.extend(condition_name(derivation, derived, key));
-        out.extend_from_slice(b"\": [");
+    let value = |case: &settings::Case| {
+        let mut out = b"[".to_vec();
         if case.written || write_invisible {
             out.push(b'"');
             out.extend(render::escape_starlark(&case.value));
             out.push(b'"');
         }
-        out.extend_from_slice(b"],\n");
+        out.push(b']');
+        out
+    };
+    out.extend_from_slice(b"\",\n    value = ");
+    if derived.dims.is_empty() {
+        // One value whatever the settings are.
+        out.extend(value(&derived.cases[0].1));
+        out.extend_from_slice(b",\n");
+    } else {
+        out.extend_from_slice(b"select({\n");
+        for (key, case) in &derived.cases {
+            out.extend_from_slice(b"        \":");
+            out.extend(condition_name(derivation, derived, key));
+            out.extend_from_slice(b"\": ");
+            out.extend(value(case));
+            out.extend_from_slice(b",\n");
+        }
+        out.extend_from_slice(b"    }),\n");
     }
-    out.extend_from_slice(b"    }),\n    visibility = [\"//visibility:public\"],\n)\n");
+    out.extend_from_slice(b"    visibility = [\"//visibility:public\"],\n)\n");
     out
 }
 
@@ -503,6 +596,13 @@ fn render_build_file(
     if !derivation.derived.is_empty() {
         out.extend_from_slice(b"load(\"@rules_kconfig//kconfig/private:kconfig_derived_setting.bzl\", \"kconfig_derived_setting\")\n");
     }
+    if derivation
+        .derived
+        .values()
+        .any(|derived| derived.dims.iter().any(|dim| !dim.cuts.is_empty()))
+    {
+        out.extend_from_slice(b"load(\"@rules_kconfig//kconfig/private:kconfig_threshold_setting.bzl\", \"kconfig_threshold_setting\")\n");
+    }
     let mut exported = vec![
         repo_name.to_vec(),
         b"kconfig.manifest.json".to_vec(),
@@ -517,6 +617,7 @@ fn render_build_file(
     out.extend(exported.join(&b", "[..]));
     out.extend_from_slice(b"])\n");
 
+    out.extend(render_thresholds(derivation));
     out.extend(render_conditions(derivation));
     for setting in settings {
         if let (None, Some(derived)) = (label_of(setting), derivation.derived.get(&setting.name)) {
@@ -768,7 +869,7 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
 
     let filenames = kconf.kconfig_filenames();
     let settings = settings::collect_settings(&kconf);
-    let derivation = settings::derive_settings(&mut kconf, &labeled)?;
+    let derivation = settings::derive_settings(&mut kconf, &labeled, &parser_srctree)?;
 
     let manifest = build_manifest(&filenames, &srctree, request, has_defaults)?;
     let root = manifest

@@ -11,6 +11,34 @@ Kconfig-declared default. It also generates a `config.h` header (via
 reflects the active flag values, so C/C++ code can consume the configuration
 with `#include "config.h"`.
 
+## Design goals
+
+The goal is that every option of a Kconfig tree is something Bazel can
+`select()` on, with the value the Kconfig tools would give it.
+
+Most options are a function of the tree and its `.config`, and the
+repository calculates them when it is generated. Some are not: a tree asks
+its toolchain what it is by running a script (`CC`, `AR`, `GCC_VERSION`,
+`CC_IS_CLANG`, whether `RUSTC` is a nightly), and the answer belongs to the
+build, where Bazel resolves the toolchain. The repository rule runs no
+script. For those the rules hold to three things:
+
+- A value that cannot be determined is an error when the repository is
+  generated, which names the symbols. It is never a guess.
+- The user provides the replacement: a value where one answer is right for
+  every build (`settings_values`), or a target that gives the build's answer
+  (`settings_labels`).
+- Everything calculated from such a symbol follows the target. A chain like
+  `CC` to `CC_IS_GCC` to `GCC_VERSION` to the options that test the version
+  is a `select()` at every step, or an error where no `select()` can say it.
+
+See [The tree's `$(shell,...)` commands](#the-trees-shell-commands) for the
+error and the two replacements,
+[Build-time values with `settings_labels`](#build-time-values-with-settings_labels)
+for the targets, and [`examples/toolchain_settings/`](../../examples/toolchain_settings/)
+and [`examples/settings_labels/`](../../examples/settings_labels/) for a C
+and a Rust toolchain and a version number followed that way.
+
 ## Setup
 
 Add the dependency to your `MODULE.bazel`:
@@ -543,8 +571,8 @@ complete working example including an overrides layer.
 
 ### Symbols that depend on a labeled symbol
 
-A symbol calculated from a labeled `bool` or `tristate` follows it at build
-time. With `CONFIG_CC_IS_GCC` labeled as above:
+A symbol calculated from a labeled symbol follows it at build time. With
+`CONFIG_CC_IS_GCC` labeled as above:
 
 ```kconfig
 config HAVE_GCC_PLUGINS
@@ -578,9 +606,65 @@ Such a symbol is not a flag: it cannot be set from the command line and
 still decide it where it has a prompt, within what the labeled symbols
 allow.
 
-A labeled `int`, `hex` or `string` has no list of values to calculate the
-tree for, so the symbols that depend on one keep the value they had when the
-repository was generated, where the labeled symbol counts as unset.
+A labeled `int` or `hex` is followed through the comparisons the tree makes
+of it with numbers, which is how a tree asks about a version:
+
+```kconfig
+config GCC_VERSION
+	int
+	default $(shell,$(srctree)/scripts/gcc-version.sh $(CC))
+
+config CC_HAS_ASM_GOTO_OUTPUT
+	def_bool GCC_VERSION >= 110500
+```
+
+A `select()` cannot compare numbers, so the repository declares a target
+per number the tree compares the setting with, which says whether the
+build's value is at least that, and the dependents select on those:
+
+```python
+kconfig_threshold_setting(
+    name = "kconfig_at_least.GCC_VERSION.110500",
+    at_least = "110500",
+    setting = ":CONFIG_GCC_VERSION",
+)
+
+kconfig_derived_setting(
+    name = "CONFIG_CC_HAS_ASM_GOTO_OUTPUT",
+    type = "bool",
+    value = select({
+        ":kconfig_when.GCC_VERSION_lt_110500": [],
+        ":kconfig_when.GCC_VERSION_ge_110500": ["y"],
+    }),
+)
+```
+
+The setting gives the number as an int or as its text, read as the Kconfig
+tools read it: in decimal for an `int`, in base 16 for a `hex` (`0x1F` or
+`1F`). Text that is no such number is an error when the build is analyzed.
+
+The tree's own conditions on a labeled symbol still apply: the build
+setting stands in for the symbol's defaults, not for its `depends on`. A
+symbol that follows `CC_HAS_RANDSTRUCT`, which itself
+`depends on !CC_IS_CLANG || CLANG_VERSION >= 160000`, follows all three.
+
+What has no `select()` is an error when the repository is generated, with
+the symbols listed, and never a value quietly taken from somewhere else:
+
+- a symbol that takes a labeled number's value (`default GCC_VERSION`, a
+  `range` bound), or compares it with another symbol or a text;
+- any symbol that depends on a labeled `string`;
+- a symbol that follows more labeled symbols than the repository calculates
+  cases for (1024 combinations of the values and ranges it follows).
+
+Give such a symbol a build setting of its own in `settings_labels`, or its
+value in `settings_values`.
+
+Each symbol is calculated only for the labeled symbols it can follow as the
+tree is configured, so the number of labeled symbols in a tree is not
+limited. The result is checked before the repository is written: the tree
+is calculated for labeled values picked at random, and every symbol has to
+agree with its `select()`.
 
 See [`examples/toolchain_settings/`](../../examples/toolchain_settings/) for
 symbols that follow a C++ and a Rust toolchain.
@@ -589,8 +673,7 @@ symbols that follow a C++ and a Rust toolchain.
 
 `settings_labels` is a decision of whoever declares the `kconfig.repo`, and
 it binds everyone who builds on the repository. A labeled symbol, and every
-symbol calculated from a labeled `bool` or `tristate`, is fixed by the
-repository:
+symbol calculated from one, is fixed by the repository:
 
 - No flag sets it. `--@my_kconfig//:CONFIG_X=...` is an error for a target
   that is not a build setting.

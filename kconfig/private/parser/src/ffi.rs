@@ -54,6 +54,11 @@ pub struct Shim {
     symbol_user_str: unsafe extern "C" fn(sym: *mut symbol) -> *const c_char,
     symbol_nodes: unsafe extern "C" fn(sym: *mut symbol, count: *mut usize) -> *mut *mut menu,
     symbol_shell_use: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
+    symbol_refs: unsafe extern "C" fn(sym: *mut symbol, count: *mut usize) -> *mut RawRef,
+    symbol_live_refs: unsafe extern "C" fn(sym: *mut symbol, count: *mut usize) -> *mut RawRef,
+    symbol_set_varying: unsafe extern "C" fn(sym: *mut symbol),
+    clear_varying: unsafe extern "C" fn(),
+    symbol_is_const: unsafe extern "C" fn(sym: *mut symbol) -> c_int,
     symbol_set_default: unsafe extern "C" fn(sym: *mut symbol, value: *const c_char),
     symbol_save_defaults: unsafe extern "C" fn(sym: *mut symbol),
     restore_defaults: unsafe extern "C" fn(),
@@ -202,6 +207,12 @@ impl Shim {
         unsafe { (self.restore_defaults)() }
     }
 
+    /// No symbol is varying (shim.h).
+    pub fn clear_varying(&self) {
+        // SAFETY: the parser's own function, which takes nothing.
+        unsafe { (self.clear_varying)() }
+    }
+
     /// The symbol of every menu node, depth first in the order of the tree,
     /// with repeats and without choices.
     pub fn menu_symbols(&'static self) -> Vec<Symbol> {
@@ -214,6 +225,24 @@ impl Shim {
             .map(|ptr| Symbol { shim: self, ptr })
             .collect()
     }
+}
+
+/// `struct kconfig_ref` of shim.h.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawRef {
+    left: *mut symbol,
+    right: *mut symbol,
+    op: c_int,
+}
+
+/// How a symbol's definition uses another: `left` as `op` says (the
+/// `kconfig_ref_op` of shim.h), compared with `right` where there is one.
+#[derive(Clone, Copy)]
+pub struct Ref {
+    pub left: Symbol,
+    pub right: Option<Symbol>,
+    pub op: c_int,
 }
 
 /// A symbol of a parser's tree (see the module for why reading it is safe).
@@ -297,6 +326,57 @@ impl Symbol {
     /// comes from a command, bit 2 when a condition does.
     pub fn shell_use(&self) -> c_int {
         self.get(self.shim.symbol_shell_use)
+    }
+
+    /// Every symbol the definition is calculated from (shim.h).
+    pub fn refs(&self) -> Vec<Ref> {
+        self.take_refs(self.shim.symbol_refs)
+    }
+
+    /// The varying symbols the definition turns on, as the tree was last
+    /// calculated (shim.h).
+    pub fn live_refs(&self) -> Vec<Ref> {
+        self.take_refs(self.shim.symbol_live_refs)
+    }
+
+    fn take_refs(
+        &self,
+        accessor: unsafe extern "C" fn(*mut symbol, *mut usize) -> *mut RawRef,
+    ) -> Vec<Ref> {
+        let mut count = 0usize;
+        // SAFETY: as `get`, with `count` a local for the parser to write; the
+        // array is `malloc`ed for the caller to `free` (shim.h) and holds
+        // `count` references to symbols of the parser's tree.
+        let raw = unsafe {
+            let items = accessor(self.ptr, &mut count);
+            if items.is_null() {
+                return Vec::new();
+            }
+            let copied = std::slice::from_raw_parts(items, count).to_vec();
+            free(items as *mut libc::c_void);
+            copied
+        };
+        let symbol = |ptr| Symbol {
+            shim: self.shim,
+            ptr,
+        };
+        raw.into_iter()
+            .map(|r| Ref {
+                left: symbol(r.left),
+                right: (!r.right.is_null()).then(|| symbol(r.right)),
+                op: r.op,
+            })
+            .collect()
+    }
+
+    /// Add the symbol to the varying ones (shim.h).
+    pub fn set_varying(&self) {
+        self.get(self.shim.symbol_set_varying)
+    }
+
+    /// Whether the symbol is a constant, whose name is its value.
+    pub fn is_const(&self) -> bool {
+        self.get(self.shim.symbol_is_const) != 0
     }
 
     /// Remember the symbol's defaults, for `Shim::restore_defaults`.

@@ -66,6 +66,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+pub mod derive;
 pub mod entry;
 pub mod ffi;
 pub mod host;

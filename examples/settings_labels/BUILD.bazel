@@ -8,11 +8,24 @@
 # BuildSettingInfo.
 
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load(":build_defs.bzl", "fixed_int_setting")
+load(":build_defs.bzl", "fixed_int_setting", "fixed_text_setting")
 
 fixed_int_setting(
     name = "version_setting",
     value = 42,
+    visibility = ["//visibility:public"],
+)
+
+# Numbers given as text: an int in decimal, a hex in base 16.
+fixed_text_setting(
+    name = "level_setting",
+    value = "100",
+    visibility = ["//visibility:public"],
+)
+
+fixed_text_setting(
+    name = "mask_setting",
+    value = "0x100",
     visibility = ["//visibility:public"],
 )
 

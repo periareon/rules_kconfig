@@ -740,6 +740,308 @@ static int kconfig_shim_symbol_shell_use(struct symbol* sym) {
     return use;
 }
 
+/* -- What a symbol is calculated from -------------------------------------
+ */
+
+struct refs {
+    struct kconfig_ref* items;
+    size_t len;
+    size_t cap;
+};
+
+static void refs_push(struct refs* refs, struct symbol* left,
+                      struct symbol* right, int op) {
+    if (left == NULL) {
+        return;
+    }
+    if (refs->len == refs->cap) {
+        refs->cap = refs->cap ? refs->cap * 2 : 8;
+        refs->items = realloc(refs->items, refs->cap * sizeof(*refs->items));
+    }
+    struct kconfig_ref* ref = &refs->items[refs->len++];
+    ref->left = left;
+    ref->right = right;
+    ref->op = op;
+}
+
+/* The symbols whose value follows a build setting, as Rust has found them
+ * so far (`kconfig_shim_symbol_set_varying`): a set of pointers. */
+static struct symbol** g_varying;
+static size_t g_varying_cap;
+static size_t g_varying_len;
+
+static size_t varying_slot(struct symbol** table, size_t cap,
+                           const struct symbol* sym) {
+    size_t slot = ((uintptr_t)sym >> 4) * 0x9E3779B1u & (cap - 1);
+    while (table[slot] != NULL && table[slot] != sym) {
+        slot = (slot + 1) & (cap - 1);
+    }
+    return slot;
+}
+
+static bool is_varying(const struct symbol* sym) {
+    return g_varying_len != 0 && sym != NULL &&
+           g_varying[varying_slot(g_varying, g_varying_cap, sym)] == sym;
+}
+
+static void kconfig_shim_symbol_set_varying(struct symbol* sym) {
+    if ((g_varying_len + 1) * 2 > g_varying_cap) {
+        size_t cap = g_varying_cap ? g_varying_cap * 2 : 1024;
+        struct symbol** table = calloc(cap, sizeof(*table));
+        for (size_t i = 0; i < g_varying_cap; i++) {
+            if (g_varying[i] != NULL) {
+                table[varying_slot(table, cap, g_varying[i])] = g_varying[i];
+            }
+        }
+        free(g_varying);
+        g_varying = table;
+        g_varying_cap = cap;
+    }
+    size_t slot = varying_slot(g_varying, g_varying_cap, sym);
+    if (g_varying[slot] == NULL) {
+        g_varying[slot] = sym;
+        g_varying_len++;
+    }
+}
+
+static void kconfig_shim_clear_varying(void) {
+    free(g_varying);
+    g_varying = NULL;
+    g_varying_cap = 0;
+    g_varying_len = 0;
+}
+
+/* What the expression is whatever the varying symbols are, with the rest as
+ * calculated: `no`, `mod` or `yes`, or -1 when it turns on a varying one.
+ * `n && X` is `n` and `y || X` is `y` for any X. */
+static int expr_known(struct expr* e) {
+    if (e == NULL) {
+        return yes;
+    }
+    switch (e->type) {
+        case E_AND: {
+            int left = expr_known(e->left.expr);
+            int right = expr_known(e->right.expr);
+            if (left == no || right == no) {
+                return no;
+            }
+            if (left < 0 || right < 0) {
+                return -1;
+            }
+            return left < right ? left : right;
+        }
+        case E_OR: {
+            int left = expr_known(e->left.expr);
+            int right = expr_known(e->right.expr);
+            if (left == yes || right == yes) {
+                return yes;
+            }
+            if (left < 0 || right < 0) {
+                return -1;
+            }
+            return left > right ? left : right;
+        }
+        case E_NOT: {
+            int left = expr_known(e->left.expr);
+            return left < 0 ? -1 : yes - left;
+        }
+        case E_SYMBOL:
+            return is_varying(e->left.sym) ? -1 : (int)expr_calc_value(e);
+        case E_EQUAL:
+        case E_UNEQUAL:
+        case E_LTH:
+        case E_LEQ:
+        case E_GTH:
+        case E_GEQ:
+            return is_varying(e->left.sym) || is_varying(e->right.sym)
+                       ? -1
+                       : (int)expr_calc_value(e);
+        default:
+            return -1;
+    }
+}
+
+/* The symbols of an expression: `op` for one that stands on its own, the
+ * comparison for the two sides of one. With `live`, only where the
+ * expression turns on them: nothing of one `expr_known` knows. */
+static void expr_refs(struct refs* refs, struct expr* e, int op, bool live) {
+    if (e == NULL) {
+        return;
+    }
+    if (live && e->type != E_RANGE
+#ifdef KCONFIG_LEGACY_MENUS
+        && e->type != E_LIST
+#endif
+        && expr_known(e) >= 0) {
+        return;
+    }
+    switch (e->type) {
+        case E_OR:
+        case E_AND:
+            expr_refs(refs, e->left.expr, op, live);
+            expr_refs(refs, e->right.expr, op, live);
+            break;
+        case E_NOT:
+            expr_refs(refs, e->left.expr, op, live);
+            break;
+        case E_SYMBOL:
+            refs_push(refs, e->left.sym, NULL, op);
+            break;
+        case E_EQUAL:
+            refs_push(refs, e->left.sym, e->right.sym, KCONFIG_REF_EQUAL);
+            break;
+        case E_UNEQUAL:
+            refs_push(refs, e->left.sym, e->right.sym, KCONFIG_REF_UNEQUAL);
+            break;
+        case E_LTH:
+            refs_push(refs, e->left.sym, e->right.sym, KCONFIG_REF_LTH);
+            break;
+        case E_LEQ:
+            refs_push(refs, e->left.sym, e->right.sym, KCONFIG_REF_LEQ);
+            break;
+        case E_GTH:
+            refs_push(refs, e->left.sym, e->right.sym, KCONFIG_REF_GTH);
+            break;
+        case E_GEQ:
+            refs_push(refs, e->left.sym, e->right.sym, KCONFIG_REF_GEQ);
+            break;
+        case E_RANGE:
+            if (!live || is_varying(e->left.sym)) {
+                refs_push(refs, e->left.sym, NULL, KCONFIG_REF_VALUE);
+            }
+            if (!live || is_varying(e->right.sym)) {
+                refs_push(refs, e->right.sym, NULL, KCONFIG_REF_VALUE);
+            }
+            break;
+#ifdef KCONFIG_LEGACY_MENUS
+        case E_LIST:
+            expr_refs(refs, e->left.expr, op, live);
+            if (!live || is_varying(e->right.sym)) {
+                refs_push(refs, e->right.sym, NULL, op);
+            }
+            break;
+#endif
+        default:
+            break;
+    }
+}
+
+/* Whether the property never applies: a default `symbol_set_default` or
+ * `restore_defaults` turned off. */
+static bool prop_is_off(const struct property* prop) {
+    const struct expr* visible = prop->visible.expr;
+    return prop->type == P_DEFAULT && visible != NULL &&
+           visible->type == E_SYMBOL && visible->left.sym == &symbol_no;
+}
+
+static void push_if(struct refs* refs, struct symbol* sym, bool live) {
+    if (!live || is_varying(sym)) {
+        refs_push(refs, sym, NULL, KCONFIG_REF_OPERAND);
+    }
+}
+
+static struct kconfig_ref* symbol_refs(struct symbol* sym, size_t* count,
+                                       bool live) {
+    struct refs refs = {0};
+    bool is_tri = sym->type == S_BOOLEAN || sym->type == S_TRISTATE;
+    expr_refs(&refs, sym->dir_dep.expr, KCONFIG_REF_OPERAND, live);
+    expr_refs(&refs, sym->rev_dep.expr, KCONFIG_REF_OPERAND, live);
+    expr_refs(&refs, sym->implied.expr, KCONFIG_REF_OPERAND, live);
+    for (struct property* prop = sym->prop; prop != NULL; prop = prop->next) {
+        /* A `select` or an `imply` is of the symbol it names, which has it
+         * in `rev_dep` or `implied`. */
+        if (prop->type == P_SELECT || prop->type == P_IMPLY ||
+            prop_is_off(prop)) {
+            continue;
+        }
+#ifdef KCONFIG_LEGACY_MENUS
+        /* Where the symbol is defined, which names the symbol itself. */
+        if (prop->type == P_SYMBOL) {
+            continue;
+        }
+#endif
+        /* Nor does a property whose condition never holds apply. */
+        if (live && expr_known(prop->visible.expr) == no) {
+            continue;
+        }
+        expr_refs(&refs, prop->visible.expr, KCONFIG_REF_OPERAND, live);
+        if (prop->type == P_DEFAULT && !is_tri) {
+            /* The value of an int, hex or string is a symbol's. Any other
+             * expression gives it none (`prop_get_symbol`), so nothing the
+             * expression names is live. */
+            struct expr* value = prop->expr;
+            if (value != NULL && value->type == E_SYMBOL) {
+                if (!live || is_varying(value->left.sym)) {
+                    refs_push(&refs, value->left.sym, NULL, KCONFIG_REF_VALUE);
+                }
+            } else if (!live) {
+                expr_refs(&refs, value, KCONFIG_REF_VALUE, false);
+            }
+        } else {
+            expr_refs(&refs, prop->expr, KCONFIG_REF_OPERAND, live);
+        }
+    }
+    /* `m` is `y` where the tree has no modules. */
+    if (sym->type == S_TRISTATE && modules_sym != NULL) {
+        push_if(&refs, modules_sym, live);
+    }
+    /* A member of a choice is what the choice makes of it, and the choice
+     * what its members allow. */
+#ifdef KCONFIG_LEGACY_MENUS
+    if (sym_is_choice_value(sym)) {
+        struct property* choice = sym_get_choice_prop(sym);
+        if (choice != NULL) {
+            push_if(&refs, prop_get_symbol(choice), live);
+        }
+    }
+#else
+    struct menu* choice = sym_get_choice_menu(sym);
+    if (choice != NULL) {
+        push_if(&refs, choice->sym, live);
+    }
+    if (sym_is_choice(sym)) {
+        struct menu* menu;
+        list_for_each_entry(menu, &sym->menus, link) {
+            struct menu* child;
+            menu_for_each_sub_entry(child, menu) {
+                push_if(&refs, child->sym, live);
+            }
+        }
+    }
+#endif
+    *count = refs.len;
+    return refs.items;
+}
+
+static struct kconfig_ref* kconfig_shim_symbol_refs(struct symbol* sym,
+                                                    size_t* count) {
+    return symbol_refs(sym, count, false);
+}
+
+static struct kconfig_ref* kconfig_shim_symbol_live_refs(struct symbol* sym,
+                                                         size_t* count) {
+    /* A choice and its members are calculated through one another, each
+     * with what the other is so far, so no term of theirs is known from
+     * the values calculated: every varying symbol they name counts. */
+    if (sym_is_choice(sym) || sym_is_choice_value(sym)) {
+        struct kconfig_ref* refs = symbol_refs(sym, count, false);
+        size_t kept = 0;
+        for (size_t i = 0; i < *count; i++) {
+            if (is_varying(refs[i].left) || is_varying(refs[i].right)) {
+                refs[kept++] = refs[i];
+            }
+        }
+        *count = kept;
+        return refs;
+    }
+    return symbol_refs(sym, count, true);
+}
+
+static int kconfig_shim_symbol_is_const(struct symbol* sym) {
+    /* A word no `config` defines reads as its own name: `40`. */
+    return (sym->flags & SYMBOL_CONST) != 0 || sym->type == S_UNKNOWN;
+}
+
 static struct menu** kconfig_shim_symbol_nodes(struct symbol* sym,
                                                size_t* count);
 
@@ -1144,6 +1446,11 @@ const struct kconfig_shim kconfig_shim_vtable = {
     .symbol_user_str = kconfig_shim_symbol_user_str,
     .symbol_nodes = kconfig_shim_symbol_nodes,
     .symbol_shell_use = kconfig_shim_symbol_shell_use,
+    .symbol_refs = kconfig_shim_symbol_refs,
+    .symbol_live_refs = kconfig_shim_symbol_live_refs,
+    .symbol_set_varying = kconfig_shim_symbol_set_varying,
+    .clear_varying = kconfig_shim_clear_varying,
+    .symbol_is_const = kconfig_shim_symbol_is_const,
     .symbol_set_default = kconfig_shim_symbol_set_default,
     .symbol_save_defaults = kconfig_shim_symbol_save_defaults,
     .restore_defaults = kconfig_shim_restore_defaults,

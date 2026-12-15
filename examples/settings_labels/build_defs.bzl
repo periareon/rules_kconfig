@@ -19,3 +19,20 @@ version.
     },
     provides = [BuildSettingInfo],
 )
+
+def _fixed_text_setting_impl(ctx):
+    return [BuildSettingInfo(value = ctx.attr.value)]
+
+fixed_text_setting = rule(
+    doc = """\
+A rule that provides a fixed text as BuildSettingInfo.
+
+A number may be given as its text, which is how a `hex` is spelled
+(`0x1F`) and what a rule that reads a version from a toolchain often has.
+""",
+    implementation = _fixed_text_setting_impl,
+    attrs = {
+        "value": attr.string(mandatory = True),
+    },
+    provides = [BuildSettingInfo],
+)

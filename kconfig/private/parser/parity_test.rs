@@ -948,12 +948,20 @@ fn parse_build(text: &str) -> Settings {
             let name = config_name(lines[i + 1]).unwrap().to_string();
             let mut cases = Cases::new();
             while lines[i] != ")" {
+                // One value whatever the labeled symbols are.
+                if let Some(value) = lines[i]
+                    .strip_prefix("    value = [")
+                    .and_then(|rest| rest.strip_suffix("],"))
+                {
+                    cases.push((Vec::new(), (!value.is_empty()).then(|| literal(value))));
+                }
                 if let Some(rest) = lines[i].trim().strip_prefix("\":kconfig_when.") {
                     let (key, value) = rest.split_once("\": [").unwrap();
                     let key = key
                         .split('.')
                         .map(|part| {
-                            let (input, value) = part.rsplit_once('_').unwrap();
+                            // `S3_y`, or a range of a number: `S3_ge_4_lt_9`.
+                            let (input, value) = part.split_once('_').unwrap();
                             (input.to_string(), value.to_string())
                         })
                         .collect();
@@ -1021,6 +1029,41 @@ fn normal(typ: Type, value: Option<&String>) -> Option<String> {
     Some(parsed.map_or_else(|| value.clone(), |number| number.to_string()))
 }
 
+/// A number as a tree writes it: decimal, or hex with `0x`.
+fn number(text: &str) -> Option<i64> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(digits) => i64::from_str_radix(digits, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+/// Whether a labeled symbol with the value `actual` is in the case `wanted`
+/// of a `kconfig_when` name: the value itself (`y`), or a range of a number
+/// (`ge_4`, `lt_9`, `ge_4_lt_9`).
+fn holds(wanted: &str, actual: Option<&String>) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    if !wanted.starts_with("ge_") && !wanted.starts_with("lt_") {
+        return actual == wanted;
+    }
+    let Some(actual) = number(actual) else {
+        return false;
+    };
+    let mut parts = wanted.split('_');
+    while let (Some(bound), Some(limit)) = (parts.next(), parts.next()) {
+        let limit: i64 = limit.parse().unwrap();
+        let inside = match bound {
+            "ge" => actual >= limit,
+            _ => actual < limit,
+        };
+        if !inside {
+            return false;
+        }
+    }
+    true
+}
+
 /// What the build writes for a symbol when the labeled ones have the values
 /// of `combination`: None when it leaves the symbol out.
 fn built(
@@ -1033,7 +1076,7 @@ fn built(
             .iter()
             .filter(|(key, _)| {
                 key.iter()
-                    .all(|(input, value)| combination.get(input) == Some(value))
+                    .all(|(input, value)| holds(value, combination.get(input)))
             })
             .map(|(_, value)| value)
             .collect();
@@ -1139,6 +1182,7 @@ impl Case {
         self.values();
         self.write_invisible(&rendered);
         self.overrides(&rendered);
+        self.numbers(&rendered);
     }
 
     /// `settings_labels`: the render is unchanged, and every combination of
@@ -1178,8 +1222,15 @@ impl Case {
             "repository",
             json!({"defaults": self.defaults(), "settings_labels": labels}),
         );
-        let Some(response) = response.filter(|response| response["status"] == "ok") else {
-            return self.problems.push(format!("{what}: the tool fails"));
+        let response = match response {
+            Some(response) if response["status"] == "ok" => response,
+            Some(response) => {
+                return self.problems.push(format!(
+                    "{what}: the tool fails: {}",
+                    response["message"].as_str().unwrap_or_default()
+                ));
+            }
+            None => return self.problems.push(format!("{what}: the tool crashed")),
         };
         if file(&response, "rendered.config") != rendered {
             self.problems.push(format!(
@@ -1213,6 +1264,116 @@ impl Case {
                     &format!("{what} as {combination:?}"),
                     &settings,
                     combination,
+                    &conf,
+                ),
+                Conf::Failed { log, .. } => self
+                    .problems
+                    .push(format!("{what} as {combination:?}: conf fails: {log}")),
+            }
+        }
+    }
+
+    /// `settings_labels` of an `int` or a `hex`, with a `bool` or a
+    /// `tristate` at times: the symbols that follow the number through
+    /// comparisons are `conf`'s for the tree whose labeled symbols default
+    /// to the values, at and around every number the build compares it
+    /// with. A tree that makes anything else of the number is refused.
+    fn numbers(&mut self, rendered: &str) {
+        let candidates: Vec<(String, Type)> = (0..self.tree.syms.len())
+            .map(|position| self.tree.sym(position))
+            .filter(|def| matches!(def.typ, Type::Int | Type::Hex) && !def.in_choice)
+            .map(|def| (def.name.clone(), def.typ))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let mut labeled: Vec<(String, Type)> = vec![self.tree.rng.pick(&candidates).clone()];
+        let logic: Vec<(String, Type)> = (0..self.tree.syms.len())
+            .map(|position| self.tree.sym(position))
+            .filter(|def| def.typ.logic() && !def.modules && !def.in_choice)
+            .map(|def| (def.name.clone(), def.typ))
+            .collect();
+        if !logic.is_empty() && self.tree.rng.chance(50) {
+            labeled.push(self.tree.rng.pick(&logic).clone());
+        }
+        let labels: serde_json::Map<String, Value> = labeled
+            .iter()
+            .map(|(name, _)| {
+                (
+                    format!("CONFIG_{name}"),
+                    json!(format!("@//:{}", name.to_lowercase())),
+                )
+            })
+            .collect();
+        let what = format!("labeled {:?}", labels.keys().collect::<Vec<_>>());
+        let response = run_tool(
+            &self.dir,
+            "repository",
+            json!({"defaults": self.defaults(), "settings_labels": labels}),
+        );
+        let response = match response {
+            Some(response) if response["status"] == "ok" => response,
+            Some(response) => {
+                let message = response["message"].as_str().unwrap_or_default();
+                // The tree takes the number's value, or compares it with a
+                // symbol: no `select()` says that.
+                if !message.contains("has no `select()`") && !message.contains("combinations") {
+                    self.problems
+                        .push(format!("{what}: the tool fails: {message}"));
+                }
+                return;
+            }
+            None => return self.problems.push(format!("{what}: the tool crashed")),
+        };
+        if file(&response, "rendered.config") != rendered {
+            self.problems.push(format!(
+                "{what}: rendered.config changes\n{}",
+                file(&response, "rendered.config")
+            ));
+        }
+        let build = file(&response, "BUILD.bazel").to_string();
+        let settings = parse_build(&build);
+        // The numbers the build compares each labeled one with.
+        let cuts = |name: &str| -> Vec<i64> {
+            let prefix = format!("    name = \"kconfig_at_least.{name}.");
+            build
+                .lines()
+                .filter_map(|line| line.strip_prefix(prefix.as_str()))
+                .filter_map(|rest| rest.strip_suffix("\","))
+                .filter_map(|cut| cut.parse().ok())
+                .collect()
+        };
+        for _ in 0..6 {
+            let mut combination = BTreeMap::new();
+            for (name, typ) in &labeled {
+                let value = match typ {
+                    Type::Bool => self.tree.rng.pick(&["y", "n"]).to_string(),
+                    Type::Tristate => self.tree.rng.pick(&["y", "m", "n"]).to_string(),
+                    _ => {
+                        let cuts = cuts(name);
+                        let floor = if *typ == Type::Hex { 0 } else { -40 };
+                        let picked = if cuts.is_empty() || self.tree.rng.chance(20) {
+                            self.tree.rng.between(floor, 90)
+                        } else {
+                            *self.tree.rng.pick(&cuts) + self.tree.rng.between(-1, 1)
+                        };
+                        let picked = picked.max(floor);
+                        if *typ == Type::Hex {
+                            format!("0x{picked:x}")
+                        } else {
+                            picked.to_string()
+                        }
+                    }
+                };
+                combination.insert(name.clone(), value);
+            }
+            let kconfig = "Kconfig.number";
+            self.write(kconfig, &self.tree.render(&combination));
+            match run_conf(&self.dir, kconfig, self.defconfig) {
+                Conf::Config(conf) => self.compare_settings(
+                    &format!("{what} as {combination:?}"),
+                    &settings,
+                    &combination,
                     &conf,
                 ),
                 Conf::Failed { log, .. } => self
