@@ -15,3 +15,43 @@ config VERSION
 	  Version derived from the build environment.
 	  No $(shell,...) command is run at repository-rule time; use
 	  setting_labels to supply the value from a custom rule.
+
+config AT_LEAST_40
+	def_bool VERSION >= 40
+	help
+	  Follows VERSION, as the kernel's CC_HAS_ASM_GOTO_OUTPUT follows
+	  GCC_VERSION. With the build's VERSION of 42 it is y.
+
+config IN_THE_FORTIES
+	def_bool VERSION >= 40 && VERSION < 50
+	help
+	  Follows VERSION through two comparisons: y from 40 up to 49.
+
+config PAST_FIFTY
+	def_bool VERSION > 50
+	help
+	  Follows VERSION too, and is n for 42: left out of config.h.
+
+config LEVEL
+	int
+	default $(shell,echo 7)
+	help
+	  A number the build gives as text: the setting's value is "100".
+
+config LEVEL_PAST_200
+	def_bool LEVEL > 200
+	help
+	  Follows LEVEL. The text of an int is read in decimal, so this is n
+	  for "100".
+
+config MASK
+	hex
+	default $(shell,echo 0x7)
+	help
+	  A hex, which the build gives as text too: "0x100".
+
+config MASK_PAST_200
+	def_bool MASK > 200
+	help
+	  Follows MASK. The text of a hex is read in base 16, so this is y
+	  for "0x100", which is 256.

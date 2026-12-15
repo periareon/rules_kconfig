@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use crate::derive::{Case, Derivation, Derived, Dim, Domain, Input, derive_settings};
 use crate::parser::{self, Kconfig, Symbol};
 use crate::text;
 
@@ -50,7 +51,7 @@ impl Setting {
     }
 }
 
-fn rule_of(orig_type: i32) -> Option<&'static str> {
+pub(crate) fn rule_of(orig_type: i32) -> Option<&'static str> {
     match orig_type {
         parser::BOOL => Some("bool_flag"),
         parser::TRISTATE => Some("tristate_flag"),
@@ -123,7 +124,7 @@ fn listed_filename(filename: &[u8], srctree: &[u8]) -> Vec<u8> {
 }
 
 /// Where the symbol is first defined, `init/Kconfig:19`.
-fn location(sym: &Symbol, srctree: &[u8]) -> String {
+pub(crate) fn location(sym: &Symbol, srctree: &[u8]) -> String {
     match sym.nodes().first() {
         Some(node) => format!(
             "{}:{}",
@@ -250,47 +251,6 @@ pub fn collect_settings(kconf: &Kconfig) -> Vec<Setting> {
     settings
 }
 
-/// How many combinations of the labeled symbols' values `derive_settings`
-/// calculates the tree for.
-const MAX_COMBINATIONS: usize = 1024;
-
-/// A labeled symbol whose value others are calculated from: a `bool` or a
-/// `tristate`, with the values it can have.
-#[derive(Clone, Debug)]
-pub struct Input {
-    /// The symbol's name, without `CONFIG_`.
-    pub name: Vec<u8>,
-    pub values: Vec<&'static [u8]>,
-}
-
-/// A symbol whose value follows labeled ones.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Derived {
-    /// The inputs the symbol follows, as indices of `Derivation::inputs`.
-    pub inputs: Vec<usize>,
-    /// For every combination of those inputs' values, an index of
-    /// `Input::values` each, the symbol's value as a `.config` writes it.
-    pub cases: Vec<(Vec<usize>, Case)>,
-}
-
-/// What a combination of values makes of a symbol.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Case {
-    /// Whether the configuration gives the symbol a value, as
-    /// `Setting::written`.
-    pub written: bool,
-    /// The value as a `.config` writes it; empty for a written `int`
-    /// without one (`Setting::empty`).
-    pub value: Vec<u8>,
-}
-
-/// The symbols that follow labeled ones, by name without `CONFIG_`.
-#[derive(Clone, Debug, Default)]
-pub struct Derivation {
-    pub inputs: Vec<Input>,
-    pub derived: BTreeMap<Vec<u8>, Derived>,
-}
-
 /// Whether `value` is what a written `int` has when nothing gives it one.
 fn is_empty_int(orig_type: i32, value: &[u8]) -> bool {
     orig_type == parser::INT && value.is_empty()
@@ -298,7 +258,7 @@ fn is_empty_int(orig_type: i32, value: &[u8]) -> bool {
 
 /// A symbol's value as its setting takes it: the text of `python_default`,
 /// but for a written `int` without a value, which stays empty.
-fn value_text(sym: &Symbol, rule: &str, written: bool) -> Vec<u8> {
+pub(crate) fn value_text(sym: &Symbol, rule: &str, written: bool) -> Vec<u8> {
     let value = sym.str_value();
     match rule {
         "int_flag" if written && value.is_empty() => value,
@@ -307,147 +267,6 @@ fn value_text(sym: &Symbol, rule: &str, written: bool) -> Vec<u8> {
             .into_bytes(),
         _ => value,
     }
-}
-
-/// Find the symbols whose value depends on a labeled `bool` or `tristate`.
-/// A labeled symbol's value is a build setting's, known only to the build,
-/// so the tree is calculated once per combination of the values those
-/// symbols can have, each as `conf` would for a tree where they default to
-/// those values, and a symbol whose result differs between two is one the
-/// build has to select. The configuration is as it was afterwards.
-pub fn derive_settings(
-    kconf: &mut Kconfig,
-    labeled: &BTreeSet<Vec<u8>>,
-) -> Result<Derivation, String> {
-    // Most repositories label nothing, and walk no symbol for it.
-    if labeled.is_empty() {
-        return Ok(Derivation::default());
-    }
-    let syms: Vec<(Symbol, &'static str)> = kconf
-        .unique_defined_syms()
-        .into_iter()
-        .filter_map(|sym| rule_of(sym.orig_type()).map(|rule| (sym, rule)))
-        .collect();
-    let is_labeled = |sym: &Symbol| {
-        let mut config_name = b"CONFIG_".to_vec();
-        config_name.extend_from_slice(&sym.name());
-        labeled.contains(&config_name)
-    };
-    let mut inputs = Vec::new();
-    let mut input_syms = Vec::new();
-    for (sym, _) in &syms {
-        let values: Vec<&'static [u8]> = match sym.orig_type() {
-            parser::BOOL => vec![b"y", b"n"],
-            parser::TRISTATE => vec![b"y", b"m", b"n"],
-            _ => continue,
-        };
-        if is_labeled(sym) {
-            inputs.push(Input {
-                name: sym.name(),
-                values,
-            });
-            input_syms.push(sym);
-        }
-    }
-    if inputs.is_empty() {
-        return Ok(Derivation::default());
-    }
-    let mut total = 1usize;
-    for input in &inputs {
-        total = total.saturating_mul(input.values.len());
-    }
-    if total > MAX_COMBINATIONS {
-        return Err(format!(
-            "`settings_labels` names {} bool and tristate symbols, whose values combine \
-             {total} ways, and the symbols that depend on them are calculated for at \
-             most {MAX_COMBINATIONS} combinations.
-",
-            inputs.len()
-        ));
-    }
-
-    // The values of combination `c` are the digits of `c`, the first
-    // input's the least significant.
-    let digits = |mut c: usize| -> Vec<usize> {
-        inputs
-            .iter()
-            .map(|input| {
-                let digit = c % input.values.len();
-                c /= input.values.len();
-                digit
-            })
-            .collect()
-    };
-    for sym in &input_syms {
-        sym.save_defaults();
-    }
-    let mut results: Vec<Vec<Case>> = Vec::with_capacity(total);
-    let mut failure = None;
-    for c in 0..total {
-        for (i, digit) in digits(c).into_iter().enumerate() {
-            if let Err(e) = input_syms[i].set_default(inputs[i].values[digit]) {
-                failure = Some(e);
-            }
-        }
-        if let Err(e) = kconf.calculate() {
-            failure = Some(e);
-        }
-        results.push(
-            syms.iter()
-                .map(|(sym, rule)| {
-                    let written = kconf.written(sym);
-                    Case {
-                        written,
-                        value: value_text(sym, rule, written),
-                    }
-                })
-                .collect(),
-        );
-    }
-    kconf.restore_defaults();
-    kconf.calculate()?;
-    if let Some(e) = failure {
-        return Err(e);
-    }
-
-    let mut strides = Vec::with_capacity(inputs.len());
-    let mut stride = 1;
-    for input in &inputs {
-        strides.push(stride);
-        stride *= input.values.len();
-    }
-    let mut derived = BTreeMap::new();
-    for (s, (sym, _)) in syms.iter().enumerate() {
-        if results.iter().all(|r| r[s] == results[0][s]) || is_labeled(sym) {
-            continue;
-        }
-        // The symbol follows an input when changing that one alone changes
-        // the result somewhere.
-        let follows: Vec<usize> = (0..inputs.len())
-            .filter(|&i| {
-                (0..total).any(|c| {
-                    let digit = c / strides[i] % inputs[i].values.len();
-                    digit == 0
-                        && (1..inputs[i].values.len())
-                            .any(|d| results[c + d * strides[i]][s] != results[c][s])
-                })
-            })
-            .collect();
-        let mut cases = BTreeMap::new();
-        for (c, result) in results.iter().enumerate() {
-            let all = digits(c);
-            let key: Vec<usize> = follows.iter().map(|&i| all[i]).collect();
-            cases.entry(key).or_insert_with(|| result[s].clone());
-        }
-        derived.insert(
-            sym.name(),
-            Derived {
-                inputs: follows,
-                cases: cases.into_iter().collect(),
-            },
-        );
-    }
-    Ok(Derivation { inputs, derived })
 }
 
 #[cfg(test)]

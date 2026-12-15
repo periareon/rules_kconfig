@@ -217,19 +217,23 @@ fn check_effective(
             ));
         } else if let Some(derived) = derivation.derived.get(&name[b"CONFIG_".len()..]) {
             let inputs: Vec<String> = derived
-                .inputs
+                .dims
                 .iter()
-                .map(|&i| {
+                .map(|dim| {
                     format!(
                         "CONFIG_{}",
-                        String::from_utf8_lossy(&derivation.inputs[i].name)
+                        String::from_utf8_lossy(&derivation.inputs[dim.input].name)
                     )
                 })
                 .collect();
-            reasons.push(format!(
-                "  - {display} follows the build setting of {}",
-                inputs.join(", ")
-            ));
+            reasons.push(if inputs.is_empty() {
+                format!("  - {display} follows the build settings (`settings_labels`)")
+            } else {
+                format!(
+                    "  - {display} follows the build setting of {}",
+                    inputs.join(", ")
+                )
+            });
         } else {
             continue;
         }
@@ -268,10 +272,10 @@ fn check_derivation(
         }
         let mut inputs = BTreeSet::new();
         for derived in before.iter().chain(after.iter()) {
-            for &i in &derived.inputs {
+            for dim in &derived.dims {
                 inputs.insert(format!(
                     "CONFIG_{}",
-                    String::from_utf8_lossy(&base.inputs[i].name)
+                    String::from_utf8_lossy(&base.inputs[dim.input].name)
                 ));
             }
         }
@@ -328,7 +332,7 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
     let original_settings = settings::collect_settings(&kconf);
     // The symbols that follow labeled ones are no flags of the source
     // repository either, and keep the values it selects.
-    let derivation = settings::derive_settings(&mut kconf, &labeled)?;
+    let derivation = settings::derive_settings(&mut kconf, &labeled, &parser_srctree)?;
     let is_flag = |setting: &Setting| {
         !labeled.contains(&setting.config_name()) && !derivation.derived.contains_key(&setting.name)
     };
@@ -351,7 +355,7 @@ pub fn generate(request: &Request) -> Result<Outputs, String> {
     kconf.load_config(text, false)?;
     check_derivation(
         &derivation,
-        &settings::derive_settings(&mut kconf, &labeled)?,
+        &settings::derive_settings(&mut kconf, &labeled, &parser_srctree)?,
     )?;
 
     let override_settings = settings::collect_settings(&kconf);

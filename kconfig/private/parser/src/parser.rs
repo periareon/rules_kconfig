@@ -28,6 +28,15 @@ pub struct Symbol {
     inner: ffi::Symbol,
 }
 
+/// A use of `left` in a symbol's definition: as `op` says (the
+/// `kconfig_ref_op` of shim.h), compared with `right` where there is one.
+#[derive(Clone, Copy)]
+pub struct Ref {
+    pub left: Symbol,
+    pub right: Option<Symbol>,
+    pub op: i32,
+}
+
 /// Where a symbol is defined.
 pub struct Node {
     pub filename: Vec<u8>,
@@ -83,6 +92,11 @@ impl Kconfig {
     /// called for; `calculate` has the values follow.
     pub fn restore_defaults(&self) {
         ffi::shim().restore_defaults()
+    }
+
+    /// Forget every `Symbol::set_varying`.
+    pub fn clear_varying(&self) {
+        ffi::shim().clear_varying()
     }
 
     /// The Kconfig files read, in order.
@@ -199,6 +213,51 @@ impl Symbol {
     /// The name, without `CONFIG_`.
     pub fn name(&self) -> Vec<u8> {
         self.inner.name()
+    }
+
+    /// What tells two handles to the same symbol apart from two symbols.
+    pub fn id(&self) -> usize {
+        self.inner.id()
+    }
+
+    /// Every use the definition makes of another symbol, constants
+    /// included: what the symbol is calculated from.
+    pub fn refs(&self) -> Vec<Ref> {
+        self.inner
+            .refs()
+            .into_iter()
+            .map(|r| Ref {
+                left: Symbol { inner: r.left },
+                right: r.right.map(|inner| Symbol { inner }),
+                op: r.op,
+            })
+            .collect()
+    }
+
+    /// The uses of varying symbols the definition turns on as the tree was
+    /// last calculated: none of a term another symbol decides (`n && X`).
+    pub fn live_refs(&self) -> Vec<Ref> {
+        self.inner
+            .live_refs()
+            .into_iter()
+            .map(|r| Ref {
+                left: Symbol { inner: r.left },
+                right: r.right.map(|inner| Symbol { inner }),
+                op: r.op,
+            })
+            .collect()
+    }
+
+    /// Say the symbol's value is not the tree's to know: a build setting's,
+    /// or calculated from one. Until `Kconfig::clear_varying`.
+    pub fn set_varying(&self) {
+        self.inner.set_varying()
+    }
+
+    /// Whether the symbol is a constant of an expression, whose name is
+    /// its value.
+    pub fn is_const(&self) -> bool {
+        self.inner.is_const()
     }
 
     /// The type as declared: one of the constants above.

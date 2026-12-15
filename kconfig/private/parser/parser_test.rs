@@ -1390,6 +1390,166 @@ fn a_labeled_symbol_needs_no_value() {
     assert_eq!(files["rendered.config"], "CONFIG_VERSION=0\n");
 }
 
+/// A symbol that compares a labeled number with numbers selects on the
+/// ranges those cut it into, each through a target that says whether the
+/// build's value is at least a number.
+#[test]
+fn a_labeled_number_is_followed_through_comparisons() {
+    let tmp = tmp_path("a_labeled_number_is_followed_through_comparisons");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config VERSION\n\tint\n\tdefault $(shell,echo 99)\n\
+             config BROKEN\n\tdef_bool VERSION < 5 || (VERSION >= 7 && VERSION < 9)\n\
+             config PLAIN\n\tdef_bool y\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {}, "settings_labels": {"CONFIG_VERSION": "@//:version"}}),
+    ));
+    let files = decoded_files(&response);
+    let build = &files["BUILD.bazel"];
+    for cut in ["5", "7", "9"] {
+        let threshold = format!(
+            "kconfig_threshold_setting(\n    name = \"kconfig_at_least.VERSION.{cut}\",\n    \
+             at_least = \"{cut}\",\n    setting = \":CONFIG_VERSION\",\n)\n"
+        );
+        assert!(build.contains(&threshold), "{build}");
+    }
+    let broken = "kconfig_derived_setting(\n    name = \"CONFIG_BROKEN\",\n    type = \"bool\",\n    \
+         value = select({\n        \
+         \":kconfig_when.VERSION_lt_5\": [\"y\"],\n        \
+         \":kconfig_when.VERSION_ge_5_lt_7\": [],\n        \
+         \":kconfig_when.VERSION_ge_7_lt_9\": [\"y\"],\n        \
+         \":kconfig_when.VERSION_ge_9\": [],\n    }),\n";
+    assert!(build.contains(broken), "{build}");
+    let range = "config_setting(\n    name = \"kconfig_when.VERSION_ge_5_lt_7\",\n    flag_values = {\n        \
+         \":kconfig_at_least.VERSION.5\": \"y\",\n        \
+         \":kconfig_at_least.VERSION.7\": \"n\",\n    },\n)\n";
+    assert!(build.contains(range), "{build}");
+    // What follows nothing stays a flag.
+    assert!(
+        build.contains("bool_flag(\n    name = \"CONFIG_PLAIN\""),
+        "{build}"
+    );
+}
+
+/// A symbol that takes a labeled number's value, or depends on a labeled
+/// string, has no `select()`: an error that names it, not a value from
+/// somewhere else.
+#[test]
+fn what_has_no_select_is_an_error() {
+    let tmp = tmp_path("what_has_no_select_is_an_error");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config VERSION\n\tint\n\tdefault $(shell,echo 99)\n\
+             config NAME\n\tstring\n\tdefault \"$(shell,echo name)\"\n\
+             config COPY\n\tint\n\tdefault VERSION\n\
+             config OTHER\n\tint\n\tdefault 3\n\
+             config AGAINST\n\tdef_bool VERSION > OTHER\n\
+             config NAMED\n\tdef_bool NAME = \"name\"\n\
+             config FINE\n\tdef_bool VERSION > 3\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({
+            "settings_values": {},
+            "settings_labels": {"CONFIG_VERSION": "@//:version", "CONFIG_NAME": "@//:name"},
+        }),
+    ));
+    assert_eq!(response["status"], "error");
+    let message = response["message"].as_str().unwrap();
+    for line in [
+        "  - CONFIG_COPY (Kconfig:7) takes the value of CONFIG_VERSION\n",
+        "  - CONFIG_AGAINST (Kconfig:13) compares CONFIG_VERSION with CONFIG_OTHER (Kconfig:10), which is no number\n",
+        "  - CONFIG_NAMED (Kconfig:15) depends on CONFIG_NAME (Kconfig:4), a string\n",
+    ] {
+        assert!(message.contains(line), "{message}");
+    }
+    assert!(!message.contains("CONFIG_FINE"), "{message}");
+}
+
+/// A comparison that holds for every number a `hex` can be cuts nothing,
+/// and its symbol is still calculated with a number: the tree's own value
+/// of the labeled symbol may be none. A `hex` threshold says so, for the
+/// text of the setting to be read in base 16.
+#[test]
+fn a_comparison_no_number_changes_is_calculated_once() {
+    let tmp = tmp_path("a_comparison_no_number_changes_is_calculated_once");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config BASE\n\thex\n\
+             config ANY\n\tdef_bool BASE >= 0\n\
+             config NEVER\n\tdef_bool BASE < 0\n\
+             config HIGH\n\tdef_bool BASE >= 0x20\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {}, "settings_labels": {"CONFIG_BASE": "@//:base"}}),
+    ));
+    assert_eq!(response["status"], "ok", "{response}");
+    let files = decoded_files(&response);
+    let build = &files["BUILD.bazel"];
+    let threshold = "kconfig_threshold_setting(\n    name = \"kconfig_at_least.BASE.32\",\n    \
+         at_least = \"32\",\n    hex = True,\n    setting = \":CONFIG_BASE\",\n)\n";
+    assert!(build.contains(threshold), "{build}");
+    assert!(!build.contains("kconfig_at_least.BASE.0"), "{build}");
+    // Before 5.x a hex without a value is empty, which is no number: the
+    // tree alone compares it as text, and no build setting is that.
+    for (name, flag, value) in [("ANY", "True", "[\"y\"]"), ("NEVER", "False", "[]")] {
+        let target = if version_tuple() < (5, 0) {
+            format!(
+                "kconfig_derived_setting(\n    name = \"CONFIG_{name}\",\n    type = \"bool\",\n    \
+                 value = {value},\n"
+            )
+        } else {
+            format!(
+                "bool_flag(\n    name = \"CONFIG_{name}\",\n    build_setting_default = {flag},\n"
+            )
+        };
+        assert!(build.contains(&target), "{build}");
+    }
+}
+
+/// An `int` takes its value from a default that is a single symbol. Any
+/// other expression there gives it none, so a labeled number in one is
+/// nothing the symbol follows.
+#[test]
+fn a_default_that_is_no_symbol_follows_nothing() {
+    let tmp = tmp_path("a_default_that_is_no_symbol_follows_nothing");
+    write_tree(
+        &tmp,
+        &[(
+            "Kconfig",
+            "config VERSION\n\tint\n\tdefault $(shell,echo 99)\n\
+             config PLAIN\n\tdef_bool y\n\
+             config ODD\n\tint\n\tdefault VERSION && PLAIN\n"
+                .to_string(),
+        )],
+    );
+    let response = Host::new().run(repository_request(
+        &tmp.join("Kconfig"),
+        json!({"settings_values": {}, "settings_labels": {"CONFIG_VERSION": "@//:version"}}),
+    ));
+    assert_eq!(response["status"], "ok", "{response}");
+    let build = &decoded_files(&response)["BUILD.bazel"];
+    assert!(
+        build.contains("int_flag(\n    name = \"CONFIG_ODD\""),
+        "{build}"
+    );
+}
+
 /// The values given are kept in the manifest, for an overrides repository
 /// to parse the tree with the same.
 #[test]

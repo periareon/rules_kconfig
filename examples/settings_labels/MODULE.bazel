@@ -23,6 +23,8 @@ kconfig.repo(
     name = "setting_labels_kconfig",
     kconfig = "//:Kconfig",
     settings_labels = {
+        "CONFIG_LEVEL": "//:level_setting",
+        "CONFIG_MASK": "//:mask_setting",
         "CONFIG_VERSION": "//:version_setting",
     },
 )
